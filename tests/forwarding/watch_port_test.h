@@ -27,8 +27,8 @@
 #include "gtest/gtest.h"
 #include "lib/gnmi/openconfig.pb.h"
 #include "p4/config/v1/p4info.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
 #include "tests/forwarding/packet_test_util.h"
 #include "thinkit/mirror_testbed_fixture.h"
 #include "thinkit/switch.h"
@@ -67,8 +67,8 @@ class WatchPortTestFixture
   void TearDown() override;
 
   TestData test_data_;
-  std::unique_ptr<pdpi::P4RuntimeSession> sut_p4_session_;
-  std::unique_ptr<pdpi::P4RuntimeSession> control_p4_session_;
+  std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4_session_;
+  std::unique_ptr<p4_runtime::P4RuntimeSession> control_p4_session_;
   std::unique_ptr<gnmi::gNMI::StubInterface> sut_gnmi_stub_;
   std::unique_ptr<gnmi::gNMI::StubInterface> control_gnmi_stub_;
 

@@ -42,8 +42,8 @@
 #include "p4/v1/p4runtime.grpc.pb.h"
 #include "p4/v1/p4runtime.pb.h"
 #include "p4_constraints/backend/constraint_info.h"
-#include "p4_pdpi/entity_keys.h"
-#include "p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/entity_keys.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
 #include "p4rt_app/p4runtime/queue_translator.h"
 #include "p4rt_app/p4runtime/p4info_reconcile.h"
 #include "p4rt_app/p4runtime/resource_utilization.h"
@@ -53,6 +53,7 @@
 #include "p4rt_app/sonic/packetio_interface.h"
 #include "p4rt_app/sonic/redis_connections.h"
 #include "p4rt_app/utils/event_data_tracker.h"
+#include "sai_p4/capabilities.pb.h"
 // TODO(PINS):
 // #include "swss/component_state_helper_interface.h"
 // #include "swss/intf_translator.h"
@@ -106,6 +107,7 @@ public:
      sonic::HashTable hash_table, sonic::SwitchTable switch_table,
      sonic::PortTable port_table, sonic::HostStatsTable host_stats_table,
      sonic::SwitchCapabilityTable switch_capability_table,
+     sonic::P4rtTelemetryTable p4rt_telemetry_table,
      std::unique_ptr<sonic::WarmBootStateAdapter> warm_boot_state_adapter,
      std::unique_ptr<sonic::PacketIoInterface> packetio_impl,
      // TODO(PINS): To add component_state, system_state and netdev_translator.
@@ -149,6 +151,11 @@ public:
      grpc::ServerReaderWriter<p4::v1::StreamMessageResponse,
                               p4::v1::StreamMessageRequest>* stream) override
      ABSL_LOCKS_EXCLUDED(server_state_lock_);
+
+ grpc::Status Capabilities(grpc::ServerContext* context,
+                            const p4::v1::CapabilitiesRequest* request,
+                            p4::v1::CapabilitiesResponse* response) override
+      ABSL_LOCKS_EXCLUDED(server_state_lock_);
 
  // Updates the Device ID for the P4Runtime service if there is no active
  // connections.
@@ -300,6 +307,7 @@ private:
   absl::Status ConfigureAppDbTables(const pdpi::IrP4Info &ir_p4info)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
 
+  // Transitions the hash settings from the current config to the new config.
   grpc::Status TransitionHashConfig(
       const P4InfoReconcileTransition& transition,
       const absl::btree_set<sonic::HashPacketFieldConfig>&
@@ -307,9 +315,29 @@ private:
       const sonic::HashParamConfigs& hash_param_configs)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
 
-  // Checks whether ther P4Info transition is supported or not.
-  absl::Status IsSupportedTransition(
-      const P4InfoReconcileTransition& transition)
+  // Transitions the ACL tables from the current config to the new config.
+  absl::Status RemoveAclTableFromAppDb(
+      absl::string_view table_name, const std::vector<p4::v1::Entity>& entities)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+
+  // Update AppDB by applying the provided operation for each entity.
+  absl::Status UpdateAppDbEntities(const std::vector<p4::v1::Entity>& entities,
+                                   const pdpi::IrP4Info& ir_p4info,
+                                   p4::v1::Update::Type update_type)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+
+  absl::Status ReplaceTableInAppDb(absl::string_view table_name,
+                                   const std::vector<p4::v1::Entity>& entities,
+                                   const pdpi::IrP4Info& new_ir_p4info)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+
+  absl::Status TransitionAcls(const P4InfoReconcileTransition& transition,
+                              const pdpi::IrP4Info& new_ir_p4info)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+  
+  void RecordTransitionTelemetry(const P4InfoReconcileTransition& transition)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+  void ResetTransitionTelemetry()
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
 
   // Defines the callback lambda function to be invoked for receive packets
@@ -326,6 +354,9 @@ private:
   grpc::Status EnterCriticalState(const std::string& message)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
 
+  grpc::Status GetSwitchCapabilities(p4::v1::CapabilitiesResponse& response)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(server_state_lock_);
+
   // Mutex for constraining actions to access and modify server state.
   absl::Mutex server_state_lock_;
 
@@ -339,6 +370,8 @@ private:
   sonic::PortTable port_table_ ABSL_GUARDED_BY(server_state_lock_);
   sonic::HostStatsTable host_stats_table_ ABSL_GUARDED_BY(server_state_lock_);
   sonic::SwitchCapabilityTable switch_capability_table_
+      ABSL_GUARDED_BY(server_state_lock_);
+  sonic::P4rtTelemetryTable p4rt_telemetry_table_
       ABSL_GUARDED_BY(server_state_lock_);
   const std::unique_ptr<sonic::WarmBootStateAdapter>
       warm_boot_state_adapter_ ABSL_GUARDED_BY(server_state_lock_);

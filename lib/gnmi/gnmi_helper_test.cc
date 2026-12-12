@@ -37,13 +37,13 @@
 #include "google/protobuf/text_format.h"
 #include "grpcpp/support/status.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto_matchers.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
-#include "include/nlohmann/json.hpp"
+#include "gutil/proto_matchers.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
+#include "nlohmann/json.hpp"
 #include "lib/gnmi/openconfig.pb.h"
-#include "proto/gnmi/gnmi.pb.h"
-#include "proto/gnmi/gnmi_mock.grpc.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi_mock.grpc.pb.h"
 
 namespace pins_test {
 namespace {

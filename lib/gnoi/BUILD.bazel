@@ -14,6 +14,9 @@
 #
 # PINS test functions that can be run on any infrastructure that supports ThinKit.
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
@@ -23,18 +26,20 @@ cc_library(
     name = "gnoi_helper",
     srcs = ["gnoi_helper.cc"],
     hdrs = ["gnoi_helper.h"],
+    copts = ["-std=c++20"],
     deps = [
-        "//gutil/gutil:status",
+        "@com_google_gutil//gutil:status",
     ],
 )
 
 cc_test(
     name = "gnoi_helper_test",
     srcs = ["gnoi_helper_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":gnoi_helper",
-        "//gutil/gutil:status_matchers",
-        "//gutil/gutil:testing",
         "@com_google_googletest//:gtest_main",
+        "@com_google_gutil//gutil:status_matchers",
+        "@com_google_gutil//gutil:testing",
     ],
 )

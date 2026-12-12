@@ -26,12 +26,12 @@
 #include "dvaas/validation_result.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
 #include "lib/p4rt/p4rt_port.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/p4_runtime_session_extras.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/p4_runtime/p4_runtime_session_extras.h"
 
 namespace pins_test {
 namespace {
@@ -44,8 +44,10 @@ TEST_P(ArribaTest, SwitchUnderTestPassesArribaTestVector) {
                            &GetParam().mirror_testbed->GetMirrorTestbed()));
 
   // Get the set of P4RT port IDs used in the test vector.
-  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4_info,
-                       pdpi::GetIrP4Info(*configured_testbed.SutApi().p4rt));
+  ASSERT_OK_AND_ASSIGN(
+      pdpi::IrP4Info ir_p4_info,
+      p4_runtime::GetIrP4Info(*configured_testbed.SutApi().p4rt));
+
   ASSERT_OK_AND_ASSIGN(
       absl::btree_set<pins_test::P4rtPortId> used_p4rt_port_ids,
       GetUsedP4rtPortIds(GetParam().arriba_test_vector, ir_p4_info));
@@ -66,8 +68,6 @@ TEST_P(ArribaTest, SwitchUnderTestPassesArribaTestVector) {
               << ") from the list of used port IDs to avoid configuring "
                  "non-CPU ports with it.";
   }
-
-
   // Check for explicit port map.
   const bool explicit_port_map =
       GetParam().validation_params.mirror_testbed_port_map_override.has_value();
@@ -86,6 +86,9 @@ TEST_P(ArribaTest, SwitchUnderTestPassesArribaTestVector) {
       .mirror_sut_ports_ids_to_control_switch = !explicit_port_map,
       .original_port_map =
           GetParam().validation_params.mirror_testbed_port_map_override,
+      .wait_for_all_enabled_interfaces_to_be_up =
+          GetParam().wait_for_all_enabled_interfaces_to_be_up,
+
   }));
 
   dvaas::ArribaTestVectorValidationParams validation_params =

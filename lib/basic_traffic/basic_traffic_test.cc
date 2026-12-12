@@ -36,17 +36,17 @@
 #include "gmock/gmock.h"
 #include "grpcpp/support/status.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto_matchers.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/proto_matchers.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
-#include "proto/gnmi/gnmi.pb.h"
-#include "proto/gnmi/gnmi_mock.grpc.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi_mock.grpc.pb.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_p4info.h"
 #include "thinkit/control_device.h"
@@ -172,7 +172,7 @@ gnmi::GetResponse GenerateResponseForInterfaceToPortID(
 TEST(BasicTraffic, SendTraffic) {
   // This mock function validates the function performs the P4RT programming
   // requests properly. `SendTraffic` should also revert all flows programmed.
-  MockFunction<absl::Status(pdpi::P4RuntimeSession*,
+  MockFunction<absl::Status(p4_runtime::P4RuntimeSession*,
                             const p4::v1::WriteRequest&)>
       mock_write_request;
 
@@ -749,7 +749,7 @@ TEST(BasicTraffic, SendTraffic) {
 // This test checks that packets sent to the wrong port are tracked as such.
 TEST(BasicTraffic, SendTrafficTracksIncorrectlyRoutedPackets) {
   // The `SendTraffic` test above tests the flow programming, so just return OK.
-  MockFunction<absl::Status(pdpi::P4RuntimeSession*,
+  MockFunction<absl::Status(p4_runtime::P4RuntimeSession*,
                             const p4::v1::WriteRequest&)>
       mock_write_request;
   EXPECT_CALL(mock_write_request, Call(_, _))
@@ -876,7 +876,7 @@ TEST(BasicTraffic, SendTrafficBigPackets) {
   static constexpr int kPayloadSize = 500;
 
   // The `SendTraffic` test above tests the flow programming, so just return OK.
-  MockFunction<absl::Status(pdpi::P4RuntimeSession*,
+  MockFunction<absl::Status(p4_runtime::P4RuntimeSession*,
                             const p4::v1::WriteRequest&)>
       mock_write_request;
   EXPECT_CALL(mock_write_request, Call(_, _))
@@ -1007,7 +1007,7 @@ TEST(BasicTraffic, SendTrafficPacketsSentAccurate) {
   static constexpr int kPayloadSize = 500;
 
   // The `SendTraffic` test above tests the flow programming, so just return OK.
-  MockFunction<absl::Status(pdpi::P4RuntimeSession*,
+  MockFunction<absl::Status(p4_runtime::P4RuntimeSession*,
                             const p4::v1::WriteRequest&)>
       mock_write_request;
   EXPECT_CALL(mock_write_request, Call(_, _))

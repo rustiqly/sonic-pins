@@ -30,15 +30,15 @@
 #include "grpcpp/support/status.h"
 #include "grpcpp/support/sync_stream.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto_matchers.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
+#include "gutil/proto_matchers.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
 #include "p4/v1/p4runtime.grpc.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/pd.h"
-#include "p4_pdpi/string_encodings/hex_string.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/pd.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/string_encodings/hex_string.h"
 #include "p4rt_app/p4runtime/p4runtime_impl.h"
 #include "p4rt_app/sonic/fake_packetio_interface.h"
 #include "p4rt_app/sonic/packetio_interface.h"
@@ -65,9 +65,9 @@ class FakePacketIoTest : public testing::Test {
     ASSERT_OK(p4rt_service_.GetP4rtServer().UpdateDeviceId(device_id_));
     const std::string address =
         absl::StrCat("localhost:", p4rt_service_.GrpcPort());
-    auto stub =
-        pdpi::CreateP4RuntimeStub(address, grpc::InsecureChannelCredentials());
-    ASSERT_OK_AND_ASSIGN(p4rt_session_, pdpi::P4RuntimeSession::Create(
+    auto stub = p4_runtime::CreateP4RuntimeStub(
+        address, grpc::InsecureChannelCredentials());
+    ASSERT_OK_AND_ASSIGN(p4rt_session_, p4_runtime::P4RuntimeSession::Create(
                                             std::move(stub), device_id_));
   }
 
@@ -97,7 +97,7 @@ class FakePacketIoTest : public testing::Test {
     packet_out.set_payload(std::string(data));
     sai::PacketOut::Metadata& metadata = *packet_out.mutable_metadata();
     metadata.set_egress_port(absl::StrCat(port));
-    metadata.set_submit_to_ingress(pdpi::BitsetToHexString<1>(0));
+    metadata.set_submit_to_ingress(string_encodings::BitsetToHexString<1>(0));
 
     // Assemble PacketOut request and write to stream channel.
     p4::v1::StreamMessageRequest request;
@@ -109,12 +109,12 @@ class FakePacketIoTest : public testing::Test {
 
   test_lib::P4RuntimeGrpcService p4rt_service_ =
       test_lib::P4RuntimeGrpcService(P4RuntimeImplOptions{});
-  std::unique_ptr<pdpi::P4RuntimeSession> p4rt_session_;
+  std::unique_ptr<p4_runtime::P4RuntimeSession> p4rt_session_;
   uint64_t device_id_ = 100406;
 };
 
 TEST_F(FakePacketIoTest, VerifyPacketIn) {
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -152,7 +152,7 @@ TEST_F(FakePacketIoTest, VerifyPacketIn) {
 }
 
 TEST_F(FakePacketIoTest, VerifyPacketInFailAfterPortRemove) {
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -162,7 +162,7 @@ TEST_F(FakePacketIoTest, VerifyPacketInFailAfterPortRemove) {
   ASSERT_OK(RemovePacketIoPort("Ethernet1/1/0"));
   EXPECT_THAT(p4rt_service_.GetFakePacketIoInterface().PushPacketIn(
                   "Ethernet1/1/0", "Ethernet1/1/0", "test packet1"),
-              StatusIs(absl::StatusCode::kInvalidArgument));
+              StatusIs(absl::StatusCode::kFailedPrecondition));
 
   sonic::PacketIoCounters counters =
       p4rt_service_.GetP4rtServer().GetPacketIoCounters();
@@ -171,7 +171,7 @@ TEST_F(FakePacketIoTest, VerifyPacketInFailAfterPortRemove) {
 }
 
 TEST_F(FakePacketIoTest, PacketInFailsWithoutPortTranslation) {
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -180,7 +180,7 @@ TEST_F(FakePacketIoTest, PacketInFailsWithoutPortTranslation) {
   ASSERT_OK(p4rt_service_.GetP4rtServer().AddPacketIoPort("Ethernet1/1/0"));
   EXPECT_THAT(p4rt_service_.GetFakePacketIoInterface().PushPacketIn(
                   "Ethernet1/1/0", "Ethernet1/1/0", "test packet1"),
-              StatusIs(absl::StatusCode::kInvalidArgument));
+              StatusIs(absl::StatusCode::kFailedPrecondition));
 
   sonic::PacketIoCounters counters =
       p4rt_service_.GetP4rtServer().GetPacketIoCounters();
@@ -229,7 +229,7 @@ TEST_F(FakePacketIoTest, PacketOutFailBeforeP4InfoPush) {
 }
 
 TEST_F(FakePacketIoTest, PacketOutFailAfterPortRemoval) {
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -249,7 +249,7 @@ TEST_F(FakePacketIoTest, PacketOutFailAfterPortRemoval) {
   ASSERT_EQ(actual_responses.size(), 1);
   ASSERT_TRUE(actual_responses[0].has_error());
   ASSERT_EQ(actual_responses[0].error().canonical_code(),
-            grpc::StatusCode::INVALID_ARGUMENT);
+            grpc::StatusCode::FAILED_PRECONDITION);
 
   sonic::PacketIoCounters counters =
       p4rt_service_.GetP4rtServer().GetPacketIoCounters();
@@ -262,8 +262,9 @@ TEST_F(FakePacketIoTest, PacketOutFailForSecondary) {
   sai::PacketOut packet_out;
   packet_out.set_payload(std::string("test packet"));
   sai::PacketOut::Metadata& metadata = *packet_out.mutable_metadata();
-  metadata.set_egress_port(pdpi::BitsetToHexString<9>(/*bitset=*/0));
-  metadata.set_submit_to_ingress(pdpi::BitsetToHexString<1>(0));
+  metadata.set_egress_port(
+      string_encodings::BitsetToHexString<9>(/*bitset=*/0));
+  metadata.set_submit_to_ingress(string_encodings::BitsetToHexString<1>(0));
 
   // Assemble PacketOut request and write to stream channel.
   p4::v1::StreamMessageRequest request;
@@ -297,7 +298,7 @@ TEST_F(FakePacketIoTest, PacketOutFailForSecondary) {
 
 TEST_F(FakePacketIoTest, VerifyPacketOut) {
   // Needed for PacketOut.
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -330,7 +331,7 @@ TEST_F(FakePacketIoTest, VerifyPacketOut) {
 }
 
 TEST_F(FakePacketIoTest, VerifyPacketInWithPortNames) {
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -376,7 +377,7 @@ TEST_F(FakePacketIoTest, PacketInMessageFailsWhenNoPrimaryExists) {
 TEST_F(FakePacketIoTest, PacketInCanBeSentToMultiplePrimaries) {
   // p4rt_session_ is a primary client with role: "sdn_controller".
   // Use that client to push the pipeline config.
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(sai::Instantiation::kMiddleblock)));
@@ -387,9 +388,9 @@ TEST_F(FakePacketIoTest, PacketInCanBeSentToMultiplePrimaries) {
       absl::StrCat("localhost:", p4rt_service_.GrpcPort());
   ASSERT_OK_AND_ASSIGN(
       auto default_role,
-      pdpi::P4RuntimeSession::Create(
+      p4_runtime::P4RuntimeSession::Create(
           address, grpc::InsecureChannelCredentials(), device_id_,
-          pdpi::P4RuntimeSessionOptionalArgs{.role = ""}));
+          p4_runtime::P4RuntimeSessionOptionalArgs{.role = ""}));
 
   // Push the expected PacketIn.
   EXPECT_OK(p4rt_service_.GetFakePacketIoInterface().PushPacketIn(
@@ -427,9 +428,9 @@ TEST_F(FakePacketIoTest, PacketInMessageFailsWhenPrimaryHasNonAuthorizeRole) {
       absl::StrCat("localhost:", p4rt_service_.GrpcPort());
   ASSERT_OK_AND_ASSIGN(
       auto default_role,
-      pdpi::P4RuntimeSession::Create(
+      p4_runtime::P4RuntimeSession::Create(
           address, grpc::InsecureChannelCredentials(), device_id_,
-          pdpi::P4RuntimeSessionOptionalArgs{.role = "NonAuthorized"}));
+          p4_runtime::P4RuntimeSessionOptionalArgs{.role = "NonAuthorized"}));
 
   // Push a dummy PacketIn message.
   ASSERT_OK(AddPacketIoPort("Ethernet1/1/0", "0"));

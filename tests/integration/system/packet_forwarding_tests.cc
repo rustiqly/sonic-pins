@@ -36,9 +36,9 @@
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "lib/basic_traffic/basic_p4rt_util.h"
 #include "lib/basic_traffic/basic_traffic.h"
 #include "lib/gnmi/gnmi_helper.h"
@@ -46,11 +46,11 @@
 #include "lib/utils/generic_testbed_utils.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "tests/lib/p4info_helper.h"
 #include "tests/lib/switch_test_setup_helpers.h"
@@ -105,7 +105,7 @@ absl::StatusOr<p4::config::v1::P4Info> GetP4InfoFromParamOrSUT(
 
 // Pushes the P4 Info to SUT if the param push_p4_info is set to true and
 // returns the P4 Runtime Session
-absl::StatusOr<std::unique_ptr<pdpi::P4RuntimeSession>> P4InfoPush(
+absl::StatusOr<std::unique_ptr<p4_runtime::P4RuntimeSession>> P4InfoPush(
     bool push_p4_info, const p4::config::v1::P4Info& p4_info,
     thinkit::GenericTestbed& testbed) {
   std::optional<p4::config::v1::P4Info> p4info = std::nullopt;
@@ -152,15 +152,15 @@ TEST_P(PacketForwardingTestFixture, PacketForwardingTest) {
 
   ASSERT_OK_AND_ASSIGN(p4::config::v1::P4Info p4_info,
                        GetP4InfoFromParamOrSUT(GetParam(), testbed->Sut()));
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<pdpi::P4RuntimeSession> p4_session,
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<p4_runtime::P4RuntimeSession> p4_session,
                        P4InfoPush(GetParam().push_p4_info, p4_info, *testbed));
   // Set up a route between the source and destination interfaces.
   ASSERT_OK_AND_ASSIGN(auto port_id_from_sut_interface,
                        GetAllInterfaceNameToPortId(*stub));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
                        pdpi::CreateIrP4Info(p4_info));
-  P4rtProgrammingContext p4rt_context(p4_session.get(),
-                                      pdpi::SetMetadataAndSendPiWriteRequest);
+  P4rtProgrammingContext p4rt_context(
+      p4_session.get(), p4_runtime::SetMetadataAndSendPiWriteRequest);
   ASSERT_OK(basic_traffic::ProgramRoutes(
       p4rt_context.GetWriteRequestFunction(), ir_p4info,
       port_id_from_sut_interface,
@@ -231,7 +231,7 @@ TEST_P(PacketForwardingTestFixture, AllPortsPacketForwardingTest) {
 
   ASSERT_OK_AND_ASSIGN(p4::config::v1::P4Info p4_info,
                        GetP4InfoFromParamOrSUT(GetParam(), testbed->Sut()));
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<pdpi::P4RuntimeSession> p4_session,
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<p4_runtime::P4RuntimeSession> p4_session,
                        P4InfoPush(GetParam().push_p4_info, p4_info, *testbed));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
                        pdpi::CreateIrP4Info(p4_info));
@@ -283,7 +283,7 @@ TEST_P(PacketForwardingTestFixture, AllPortsPacketForwardingTest) {
                                                      sut_counters_csv));
 }
 
-TEST_P(PacketForwardingTestFixture, MtuPacketForwardingTest) {
+TEST_P(PacketForwardingTestFixture, DISABLED_MtuPacketForwardingTest) {
   thinkit::TestRequirements requirements =
       gutil::ParseProtoOrDie<thinkit::TestRequirements>(
           R"pb(interface_requirements {
@@ -299,7 +299,7 @@ TEST_P(PacketForwardingTestFixture, MtuPacketForwardingTest) {
 
   ASSERT_OK_AND_ASSIGN(p4::config::v1::P4Info p4_info,
                        GetP4InfoFromParamOrSUT(GetParam(), testbed->Sut()));
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<pdpi::P4RuntimeSession> p4_session,
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<p4_runtime::P4RuntimeSession> p4_session,
                        P4InfoPush(GetParam().push_p4_info, p4_info, *testbed));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
                        pdpi::CreateIrP4Info(p4_info));

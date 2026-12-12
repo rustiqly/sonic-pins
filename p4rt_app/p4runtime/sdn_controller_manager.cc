@@ -22,8 +22,8 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/types/optional.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"
 #include "p4/v1/p4runtime.pb.h"
 
 namespace p4rt_app {
@@ -430,6 +430,18 @@ grpc::Status SdnControllerManager::AllowRequest(
   }
 
   // Getting the forwarding pipeline will not mutate switch state.
+  return AllowNonMutableRequest(device_id);
+}
+
+grpc::Status SdnControllerManager::AllowRequest(
+    const p4::v1::CapabilitiesRequest& request) const {
+  if (request.device_id() == 0) {
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED,
+                        "CapabilitiesRequest does not have a device ID.");
+  }
+
+  std::optional<uint64_t> device_id = request.device_id();
+  // Getting the capabilities will not mutate switch state.
   return AllowNonMutableRequest(device_id);
 }
 

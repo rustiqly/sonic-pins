@@ -24,6 +24,7 @@
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/flags/flag.h"
 #include "absl/flags/parse.h"
 #include "absl/log/initialize.h"
@@ -43,29 +44,30 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
-#include "gmock/gmock.h"
-#include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/io.h"
-#include "gutil/gutil/status.h"  // IWYU pragma: keep
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"  // IWYU pragma: keep
+#include "gutil/collections.h"
+#include "gutil/io.h"
+#include "gutil/status.h"
 #include "p4/v1/p4runtime.grpc.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/netaddr/ipv4_address.h"
-#include "p4_pdpi/netaddr/ipv6_address.h"
-#include "p4_pdpi/netaddr/mac_address.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/sequencing.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/netaddr/ipv6_address.h"
+#include "p4_infra/netaddr/mac_address.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/sequencing.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_p4info.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "tests/lib/p4rt_fixed_table_programming_helper.h"
 
+// Local test macros to replace GoogleTest status matchers without testonly
+// dependencies.
+#define ASSERT_OK(expr) RETURN_IF_ERROR(expr)
+#define ASSERT_OK_AND_ASSIGN(lhs, expr) ASSIGN_OR_RETURN(lhs, expr)
+
 // The test can be run over a unix socket or TCP connection. In general (i.e.
-// verify for your own enviornment) the socket will be unsecured while the TCP
+// verify for your own environment) the socket will be unsecured while the TCP
 // connection requires authentication.
 //
 // NOTE: if not using a socket then the server_address should be formatted as
@@ -152,6 +154,8 @@ ABSL_FLAG(bool, wcmp_update_nexthops_when_modifying, false,
 ABSL_FLAG(bool, wcmp_increasing_weights, false,
           "Force the weight of a member to be >= the weight of the member "
           "that came before it.");
+ABSL_FLAG(int32_t, wcmp_unique_weights_per_group, 512,
+          "Max number of unique weights to use for each WCMP group.");
 ABSL_FLAG(bool, wcmp_set_watch_port, false,
           "Use the port from the next hop as the WCMP watch port.");
 
@@ -254,7 +258,8 @@ std::string ReadFileOrEmpty(const std::string& path) {
   return "";
 }
 
-absl::StatusOr<std::unique_ptr<pdpi::P4RuntimeSession>> OpenP4RuntimeSession() {
+absl::StatusOr<std::unique_ptr<p4_runtime::P4RuntimeSession>>
+OpenP4RuntimeSession() {
   std::string server_address = absl::GetFlag(FLAGS_server_address);
   uint64_t device_id = absl::GetFlag(FLAGS_p4rt_device_id);
   int64_t election_id_high = absl::GetFlag(FLAGS_election_id) == -1
@@ -264,21 +269,21 @@ absl::StatusOr<std::unique_ptr<pdpi::P4RuntimeSession>> OpenP4RuntimeSession() {
   LOG(INFO) << "Opening P4RT connection to: " << server_address;
   std::unique_ptr<p4::v1::P4Runtime::Stub> stub;
   if (absl::GetFlag(FLAGS_insecure)) {
-    stub = pdpi::CreateP4RuntimeStub(absl::GetFlag(FLAGS_server_address),
-                                     grpc::InsecureChannelCredentials());
+    stub = p4_runtime::CreateP4RuntimeStub(absl::GetFlag(FLAGS_server_address),
+                                           grpc::InsecureChannelCredentials());
   } else {
     grpc::SslCredentialsOptions sslOpts;
     sslOpts.pem_root_certs = ReadFileOrEmpty(absl::GetFlag(FLAGS_ca_cert));
     sslOpts.pem_private_key = ReadFileOrEmpty(absl::GetFlag(FLAGS_key));
     sslOpts.pem_cert_chain = ReadFileOrEmpty(absl::GetFlag(FLAGS_cert));
-    stub = pdpi::CreateP4RuntimeStub(absl::GetFlag(FLAGS_server_address),
-                                     grpc::SslCredentials(sslOpts),
-                                     absl::GetFlag(FLAGS_host_name));
+    stub = p4_runtime::CreateP4RuntimeStub(absl::GetFlag(FLAGS_server_address),
+                                           grpc::SslCredentials(sslOpts),
+                                           absl::GetFlag(FLAGS_host_name));
   }
 
-  return pdpi::P4RuntimeSession::Create(
+  return p4_runtime::P4RuntimeSession::Create(
       std::move(stub), device_id,
-      pdpi::P4RuntimeSessionOptionalArgs{
+      p4_runtime::P4RuntimeSessionOptionalArgs{
           .election_id = absl::MakeUint128(election_id_high, 0),
       });
 }
@@ -286,10 +291,11 @@ absl::StatusOr<std::unique_ptr<pdpi::P4RuntimeSession>> OpenP4RuntimeSession() {
 // Checks the switch for any active P4Info configs and returns that, or defaults
 // to a middleblock config.
 absl::StatusOr<pdpi::IrP4Info> GetExistingP4InfoOrSetDefault(
-    pdpi::P4RuntimeSession& session, sai::Instantiation default_instance) {
+    p4_runtime::P4RuntimeSession& session,
+    sai::Instantiation default_instance) {
   ASSIGN_OR_RETURN(
       p4::v1::GetForwardingPipelineConfigResponse response,
-      pdpi::GetForwardingPipelineConfig(
+      p4_runtime::GetForwardingPipelineConfig(
           &session, p4::v1::GetForwardingPipelineConfigRequest::ALL));
   if (response.has_config()) {
     LOG(INFO) << "Switch already has an active config.";
@@ -298,7 +304,7 @@ absl::StatusOr<pdpi::IrP4Info> GetExistingP4InfoOrSetDefault(
 
   LOG(INFO) << "Pushing a " << sai::InstantiationToString(default_instance)
             << " config to the switch for testing.";
-  RETURN_IF_ERROR(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  RETURN_IF_ERROR(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       &session,
       p4::v1::SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
       sai::GetP4Info(default_instance)));
@@ -400,26 +406,32 @@ absl::Status VerifyP4WcmpWriteSizes(
   return absl::OkStatus();
 }
 
-class P4rtRouteTest : public testing::Test {
- protected:
-  void SetUp() override {
+class P4rtRouteTest {
+ public:
+  absl::Status SetUp() {
     ASSERT_OK_AND_ASSIGN(p4rt_session_, OpenP4RuntimeSession());
     ASSERT_OK_AND_ASSIGN(ir_p4info_,
                          GetExistingP4InfoOrSetDefault(
                              *p4rt_session_, sai::Instantiation::kMiddleblock));
 
     // Clear the current table entries, if any.
-    ASSERT_OK(pdpi::ClearEntities(*p4rt_session_.get()));
+    if (absl::GetFlag(FLAGS_cleanup)) {
+      ASSERT_OK(p4_runtime::ClearEntities(*p4rt_session_.get()));
+    }
+    return absl::OkStatus();
   }
 
-  void TearDown() override {
+  absl::Status TearDown() {
     // Remove table entries that were created.
     if (p4rt_session_ != nullptr) {
       if (absl::GetFlag(FLAGS_cleanup)) {
-        ASSERT_OK(pdpi::ClearEntities(*p4rt_session_.get()));
+        ASSERT_OK(p4_runtime::ClearEntities(*p4rt_session_.get()));
       }
     }
+    return absl::OkStatus();
   }
+
+  absl::Status MeasureWriteLatency();
 
   // Set connection & switch IDs so the request will not be rejected.
   void UpdateRequestMetadata(std::vector<p4::v1::WriteRequest>& requests) {
@@ -439,25 +451,28 @@ class P4rtRouteTest : public testing::Test {
   absl::StatusOr<absl::Duration> SendBatchRequest(
       const std::vector<p4::v1::WriteRequest>& requests) {
     absl::Duration total_execution_time;
+    int batch_count = 0;
     for (const auto& request : requests) {
       // Send a batch of requests to the server and measure the response time.
       absl::Time start = absl::Now();
 
       // We don't expect any errors in the test. So if we see one we invalidate
       // the run.
-      RETURN_IF_ERROR(p4rt_session_->Write(request));
+      RETURN_IF_ERROR(p4rt_session_->Write(request))
+          << "Failed after sending " << batch_count << " batches.";
       total_execution_time += absl::Now() - start;
+      batch_count++;
     }
 
     return total_execution_time;
   }
 
-  std::unique_ptr<pdpi::P4RuntimeSession> p4rt_session_;
+  std::unique_ptr<p4_runtime::P4RuntimeSession> p4rt_session_;
   pdpi::IrP4Info ir_p4info_;
 };
 
 // When testing we randomly generate routes to program. RouteEntryInfo acts as a
-// cache of table entries subsiquent flows can build upon. This also makes the
+// cache of table entries subsequent flows can build upon. This also makes the
 // order this object is built important! For example we should have a list of
 // usable port IDs before creating RIFs which rely on port IDs. Similarly for
 // NextHops which requires RIFs.
@@ -493,10 +508,10 @@ struct MulticastEntryInfo {
   std::vector<int32_t> mcast_groups;
 };
 
-absl::StatusOr<std::vector<int32_t>> ParsePortIds(
-    absl::string_view available_port_ids) {
-  std::vector<int32_t> port_ids;
-  for (const auto& str : absl::StrSplit(available_port_ids, ',')) {
+absl::StatusOr<std::vector<int32_t>> ParseIds(absl::string_view available_ids) {
+  std::vector<int32_t> ids;
+  if (available_ids.empty()) return ids;
+  for (const auto& str : absl::StrSplit(available_ids, ',')) {
     int32_t id = 0;
     if (!absl::SimpleAtoi(str, &id)) {
       return absl::InvalidArgumentError(
@@ -507,9 +522,9 @@ absl::StatusOr<std::vector<int32_t>> ParsePortIds(
       return absl::InvalidArgumentError(
           absl::StrCat("Port ID 0 is invalid: ", str));
     }
-    port_ids.push_back(id);
+    ids.push_back(id);
   }
-  return port_ids;
+  return ids;
 }
 
 absl::Status GenerateRandomVrfs(absl::BitGen& bitgen, RouteEntryInfo& routes,
@@ -841,18 +856,39 @@ absl::StatusOr<P4WriteRequests> ComputeIpv4WriteRequests(
 // WCMP entries are required to have a positive weight. This method will assign
 // a weight of 1 to all members (i.e. even if the `total_group_weight` is less
 // than the `size`). Then it will assign any remaining weight randomly.
-std::vector<int> RandmizeWeights(absl::BitGen& bitgen, int size,
-                                 int total_group_weight) {
+std::vector<int> RandomizeWeights(absl::BitGen& bitgen, int size,
+                                  int total_group_weight) {
   // All actions need at least a weight of 1 to be functionally correct.
   std::vector<int> weights(size, 1);
   int remaining_weight = total_group_weight - size;
+  int unique_weights_per_group =
+      absl::GetFlag(FLAGS_wcmp_unique_weights_per_group);
 
   // If there is any weights remaining then we assign them randomly across
-  // the actions.
-  while (remaining_weight > 0) {
+  // the actions. Keep track of total unique weights in the group as well,
+  // reserve one weight to fill in for what randomization cannot assign.
+  absl::flat_hash_set<int> unique_weights = {1};
+  int count = 0;
+  while (remaining_weight > 0 && count < 2 * total_group_weight) {
+    int selected_index = absl::Uniform<size_t>(bitgen, 0, weights.size());
+    int selected_weight = weights[selected_index];
+    if (!unique_weights.contains(selected_weight + 1) &&
+        unique_weights.size() >= (unique_weights_per_group - 1)) {
+      ++count;
+      continue;
+    }
+    ++weights[selected_index];
+    unique_weights.insert(weights[selected_index]);
+    // Remove previous weight from the unique weights set if it does not exist
+    // anymore.
+    if (std::find(weights.begin(), weights.end(), selected_weight) ==
+        weights.end()) {
+      unique_weights.erase(selected_weight);
+    }
     --remaining_weight;
-    weights[absl::Uniform<size_t>(bitgen, 0, weights.size())]++;
   }
+  // Add the remaining weight, if any, to the first action.
+  weights[0] += remaining_weight;
 
   // Switches can preallocate weights as members are added. The worst case
   // is when weights get larger and larger with the members. Users can set a
@@ -934,7 +970,7 @@ absl::StatusOr<P4WriteRequests> ComputeWcmpWriteRequests(
 
       std::vector<int> weights;
       if (randomize_weights) {
-        weights = RandmizeWeights(bitgen, actions.size(), total_group_weight);
+        weights = RandomizeWeights(bitgen, actions.size(), total_group_weight);
       } else {
         weights = std::vector<int>(members_per_group, 1);
       }
@@ -956,7 +992,7 @@ absl::StatusOr<P4WriteRequests> ComputeWcmpWriteRequests(
                                       nexthops, routes.port_by_next_hop_name));
       }
       if (change_weights_on_modify) {
-        weights = RandmizeWeights(bitgen, actions.size(), total_group_weight);
+        weights = RandomizeWeights(bitgen, actions.size(), total_group_weight);
         for (size_t i = 0; i < actions.size(); ++i) {
           actions[i].weight = weights[i];
         }
@@ -1473,7 +1509,7 @@ absl::StatusOr<P4WriteRequests> ComputeIv6MulticastRouteWriteRequests(
   return requests;
 }
 
-TEST_F(P4rtRouteTest, MeasureWriteLatency) {
+absl::Status P4rtRouteTest::MeasureWriteLatency() {
   int32_t number_of_batches = absl::GetFlag(FLAGS_number_batches);
   int32_t requests_per_batch = absl::GetFlag(FLAGS_batch_size);
   std::string available_port_ids = absl::GetFlag(FLAGS_port_ids);
@@ -1496,7 +1532,7 @@ TEST_F(P4rtRouteTest, MeasureWriteLatency) {
   bool test_ipv4_multicast = absl::GetFlag(FLAGS_run_ipv4_mcast_routes);
   bool test_ipv6_multicast = absl::GetFlag(FLAGS_run_ipv6_mcast_routes);
 
-  ASSERT_OK_AND_ASSIGN(routes.port_ids, ParsePortIds(available_port_ids));
+  ASSERT_OK_AND_ASSIGN(routes.port_ids, ParseIds(available_port_ids));
   entries.port_ids = routes.port_ids;
   std::vector<p4::v1::WriteRequest> premeasurement_requests;
 
@@ -1905,16 +1941,35 @@ TEST_F(P4rtRouteTest, MeasureWriteLatency) {
     }
     std::cout << std::endl;
   }
+  return absl::OkStatus();
 }
 
 }  // namespace
 }  // namespace p4rt_app
 
-// Temporary fix to have performance tests run nightly until we find a way to
-// bring p4rt_test_main.cc to p4rt_app specific tests alone.
-GTEST_API_ int main(int argc, char** argv) {
+int main(int argc, char** argv) {
   absl::ParseCommandLine(argc, argv);
   absl::InitializeLog();
-  testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+
+  p4rt_app::P4rtRouteTest test;
+  absl::Status setup_status = test.SetUp();
+  if (!setup_status.ok()) {
+    LOG(ERROR) << "SetUp failed: " << setup_status;
+    return 1;
+  }
+
+  absl::Status test_status = test.MeasureWriteLatency();
+  if (!test_status.ok()) {
+    LOG(ERROR) << "Test failed: " << test_status;
+  }
+
+  absl::Status teardown_status = test.TearDown();
+  if (!teardown_status.ok()) {
+    LOG(ERROR) << "TearDown failed: " << teardown_status;
+  }
+
+  if (!test_status.ok() || !teardown_status.ok()) {
+    return 1;
+  }
+  return 0;
 }

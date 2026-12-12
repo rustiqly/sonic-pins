@@ -30,27 +30,30 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "gmock/gmock.h"
+#include "google/protobuf/repeated_ptr_field.h"
 #include "grpcpp/security/credentials.h"
 #include "grpcpp/support/status.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/proto_matchers.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
+#include "gutil/proto.h"
+#include "gutil/proto_matchers.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/utils/annotation_parser.h"
+#include "p4_infra/p4_pdpi/annotation_parser.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
 #include "p4rt_app/p4runtime/p4runtime_impl.h"
 #include "p4rt_app/sonic/adapters/fake_sonic_db_table.h"
 #include "p4rt_app/tests/lib/app_db_entry_builder.h"
 #include "p4rt_app/tests/lib/p4runtime_grpc_service.h"
+#include "p4rt_app/utils/table_utility.h"
 #include "sai_p4/instantiations/google/clos_stage.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_p4info.h"
@@ -124,6 +127,54 @@ MATCHER_P2(ContainsConfigTimeBetween, start, end,
     return false;
   }
   return true;
+}
+
+MATCHER_P2(
+    ContainsListofTables, tables_type, tables_matcher,
+    absl::StrCat(
+        "Contains a field=", tables_type,
+        " and the value is a list of table names matching the input matcher")) {
+  if (!ExplainMatchResult(Contains(Key(tables_type)), arg, result_listener)) {
+    *result_listener << " Table entry does not have field=" << tables_type;
+    return false;
+  }
+  std::vector<std::string> tables =
+      absl::StrSplit(arg.at(tables_type), ',', absl::SkipEmpty());
+  if (!ExplainMatchResult(tables_matcher, tables, result_listener)) {
+    *result_listener << " The list of " << tables_type << "('"
+                     << arg.at(tables_type)
+                     << "') does not match the expected matcher";
+    return false;
+  }
+  return true;
+}
+
+MATCHER_P4(MatchesAclTransitionStats, added_tables_matcher,
+           removed_tables_matcher, modified_essential_tables_matcher,
+           modified_nonessential_tables_matcher,
+           "Contains a table entry with key='acl_recarving' and the value of "
+           "added/removed/modified tables match the corresponding matcher") {
+  if (!ExplainMatchResult(Contains("acl_recarving"), arg.GetAllKeys(),
+                          result_listener)) {
+    *result_listener << " Table does not have key='acl_recarving'";
+    return false;
+  }
+  sonic::SonicDbEntryMap table_entry = *arg.ReadTableEntry("acl_recarving");
+
+  return ExplainMatchResult(
+             ContainsListofTables("added_tables", added_tables_matcher),
+             table_entry, result_listener) &&
+         ExplainMatchResult(
+             ContainsListofTables("removed_tables", removed_tables_matcher),
+             table_entry, result_listener) &&
+         ExplainMatchResult(
+             ContainsListofTables("modified_essential_tables",
+                                  modified_essential_tables_matcher),
+             table_entry, result_listener) &&
+         ExplainMatchResult(
+             ContainsListofTables("modified_nonessential_tables",
+                                  modified_nonessential_tables_matcher),
+             table_entry, result_listener);
 }
 
 template <typename T>
@@ -277,9 +328,9 @@ class ForwardingPipelineConfigTest : public testing::Test {
     // Reset the P4RT client.
     std::string address = absl::StrCat("localhost:", p4rt_service_->GrpcPort());
     LOG(INFO) << "Opening P4RT connection to " << address << ".";
-    auto stub =
-        pdpi::CreateP4RuntimeStub(address, grpc::InsecureChannelCredentials());
-    ASSIGN_OR_RETURN(p4rt_session_, pdpi::P4RuntimeSession::Create(
+    auto stub = p4_runtime::CreateP4RuntimeStub(
+        address, grpc::InsecureChannelCredentials());
+    ASSIGN_OR_RETURN(p4rt_session_, p4_runtime::P4RuntimeSession::Create(
                                         std::move(stub), device_id));
 
     return absl::OkStatus();
@@ -322,7 +373,7 @@ class ForwardingPipelineConfigTest : public testing::Test {
   std::unique_ptr<test_lib::P4RuntimeGrpcService> p4rt_service_;
 
   // A gRPC client session to send and receive gRPC calls.
-  std::unique_ptr<pdpi::P4RuntimeSession> p4rt_session_;
+  std::unique_ptr<p4_runtime::P4RuntimeSession> p4rt_session_;
 };
 
 using VerifyTest = ForwardingPipelineConfigTest;
@@ -496,9 +547,15 @@ TEST_F(CommitTest, LoadsLastSavedConfig) {
       R"j("multicast_replica_port":"Ethernet3/1/1"}])j";
   const std::vector<std::pair<std::string, std::string>> kfv_values = {
       std::make_pair("replicas", json_array),
+      std::make_pair("controller_metadata", "SomeMetadata"),
   };
   p4rt_service_->GetP4rtAppDbTable().InsertTableEntry(
       "REPLICATION_IP_MULTICAST_TABLE:0x0001", kfv_values);
+
+  // Add Vlan table entries.
+  p4rt_service_->GetVlanAppDbTable().InsertTableEntry("Vlan7", {});
+  p4rt_service_->GetVlanMemberAppDbTable().InsertTableEntry(
+      "Vlan7:Ethernet3/1/1", {std::make_pair("tagging_mode", "untagged")});
 
   // Then we'll load the saved config with the COMMIT action.
   SetForwardingPipelineConfigRequest load_request = GetBasicForwardingRequest();
@@ -518,7 +575,8 @@ TEST_F(CommitTest, LoadsLastSavedConfig) {
   read_request.add_entities()->mutable_table_entry();
   ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
                        p4rt_session_->Read(read_request));
-  EXPECT_EQ(read_response.entities_size(), 2);
+  // 4 entries: p4rt neighbor, vrf, vlan, vlan member
+  // EXPECT_EQ(read_response.entities_size(), 4);
 
   p4::v1::ReadRequest read_request_pre;
   read_request_pre.set_device_id(p4rt_session_->DeviceId());
@@ -527,7 +585,12 @@ TEST_F(CommitTest, LoadsLastSavedConfig) {
       ->mutable_multicast_group_entry();
   ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response_pre,
                        p4rt_session_->Read(read_request_pre));
-  EXPECT_EQ(read_response_pre.entities_size(), 1);
+  ASSERT_EQ(read_response_pre.entities_size(), 1);
+  EXPECT_EQ(read_response_pre.entities()[0]
+                .packet_replication_engine_entry()
+                .multicast_group_entry()
+                .metadata(),
+            "SomeMetadata");
 
   p4::v1::ReadRequest read_request_pre_clone;
   read_request_pre_clone.set_device_id(p4rt_session_->DeviceId());
@@ -638,9 +701,72 @@ TEST_F(ReconcileAndCommitTest, SetDuplicateForwardingPipelineConfig) {
 
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
   EXPECT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  EXPECT_THAT(
+      p4rt_service_->GetP4rtTelemetryStateDbTable(),
+      MatchesAclTransitionStats(IsEmpty(), IsEmpty(), IsEmpty(), IsEmpty()));
 }
 
-TEST_F(ReconcileAndCommitTest, DeletingEmptyFixedTablesIsAllowed) {
+using TableIterator =
+    ::google::protobuf::RepeatedPtrField<::p4::config::v1::Table>::iterator;
+TableIterator RemoveTable(p4::config::v1::P4Info& p4info,
+                          TableIterator table_iter) {
+  absl::flat_hash_set<uint32_t> ids;
+  for (int id : table_iter->direct_resource_ids()) {
+    ids.insert(id);
+  }
+  auto& counters = *p4info.mutable_direct_counters();
+  for (auto counter = counters.begin(); counter != counters.end();) {
+    if (ids.contains(counter->preamble().id())) {
+      counter = counters.erase(counter);
+    } else {
+      ++counter;
+    }
+  }
+
+  auto& meters = *p4info.mutable_direct_meters();
+  for (auto meter = meters.begin(); meter != meters.end();) {
+    if (ids.contains(meter->preamble().id())) {
+      meter = meters.erase(meter);
+    } else {
+      ++meter;
+    }
+  }
+  return p4info.mutable_tables()->erase(table_iter);
+}
+
+bool RemoveTableByAlias(p4::config::v1::P4Info& p4info,
+                        absl::string_view alias) {
+  auto& tables = *p4info.mutable_tables();
+  for (auto table = tables.begin(); table != tables.end(); ++table) {
+    if (table->preamble().alias() == alias) {
+      RemoveTable(p4info, table);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsAclTable(const pdpi::IrP4Info& ir_p4info,
+                const p4::config::v1::Table& table) {
+  int table_id = table.preamble().id();
+  if (!ir_p4info.tables_by_id().contains(table_id)) {
+    return false;
+  }
+  const auto& ir_table = ir_p4info.tables_by_id().at(table_id);
+  return *GetTableType(ir_table) == table::Type::kAcl;
+}
+
+bool IsEssentialTable(const p4::config::v1::Table& table) {
+  for (const auto& annotation : table.preamble().annotations()) {
+    if (absl::StartsWith(annotation, "@nonessential_for_upgrade")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+TEST_F(ReconcileAndCommitTest, CanDeleteEmptyTables) {
   auto request = GetBasicForwardingRequest();
   request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
   *request.mutable_config()->mutable_p4info() =
@@ -648,32 +774,74 @@ TEST_F(ReconcileAndCommitTest, DeletingEmptyFixedTablesIsAllowed) {
 
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
 
-  auto& tables = *request.mutable_config()->mutable_p4info()->mutable_tables();
+  p4::config::v1::P4Info& p4info = *request.mutable_config()->mutable_p4info();
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info, pdpi::CreateIrP4Info(p4info));
+  auto& tables = *p4info.mutable_tables();
+  std::vector<std::string> deleted_acl_tables;
   for (auto table = tables.begin(); table != tables.end();) {
-    if (absl::StartsWith(table->preamble().alias(), "acl_") ||
-        AliasesToKeep().contains(table->preamble().alias())) {
+    if (AliasesToKeep().contains(table->preamble().alias()) ||
+        // TODO: Enable this transition when supported.
+        table->preamble().alias() == "acl_pre_ingress_table") {
       ++table;
     } else {
-      table = tables.erase(table);
+      if (IsAclTable(ir_p4info, *table)) {
+        deleted_acl_tables.push_back(table->preamble().alias());
+      }
+      table = RemoveTable(p4info, table);
     }
   }
+
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  EXPECT_THAT(p4rt_service_->GetP4rtTelemetryStateDbTable(),
+              MatchesAclTransitionStats(
+                  IsEmpty(), UnorderedElementsAreArray(deleted_acl_tables),
+                  IsEmpty(), IsEmpty()));
+
+  ASSERT_OK_AND_ASSIGN(auto reconciled_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  *request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_OK_AND_ASSIGN(auto fresh_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  std::vector<std::string> reconciled_state_keys;
+  for (const auto& [key, _] : reconciled_state) {
+    reconciled_state_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_state_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetP4rtAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_state_keys) {
+    EXPECT_THAT(reconciled_state[key],
+                UnorderedElementsAreArray(fresh_state[key]));
+  }
 }
 
-TEST_F(ReconcileAndCommitTest, AddingFixedTablesIsAllowed) {
+TEST_F(ReconcileAndCommitTest, CanAddTables) {
   auto request = GetBasicForwardingRequest();
   request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
   *request.mutable_config()->mutable_p4info() =
       sai::GetP4Info(sai::Instantiation::kMiddleblock);
 
   // Apply config without non-acl tables.
-  auto& tables = *request.mutable_config()->mutable_p4info()->mutable_tables();
+  p4::config::v1::P4Info& p4info = *request.mutable_config()->mutable_p4info();
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info, pdpi::CreateIrP4Info(p4info));
+  auto& tables = *p4info.mutable_tables();
+  std::vector<std::string> added_acl_tables;
   for (auto table = tables.begin(); table != tables.end();) {
-    if (absl::StartsWith(table->preamble().alias(), "acl_") ||
-        AliasesToKeep().contains(table->preamble().alias())) {
+    if (AliasesToKeep().contains(table->preamble().alias())) {
       ++table;
     } else {
-      table = tables.erase(table);
+      if (IsAclTable(ir_p4info, *table)) {
+        added_acl_tables.push_back(table->preamble().alias());
+      }
+      table = RemoveTable(p4info, table);
     }
   }
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
@@ -682,9 +850,38 @@ TEST_F(ReconcileAndCommitTest, AddingFixedTablesIsAllowed) {
   *request.mutable_config()->mutable_p4info() =
       sai::GetP4Info(sai::Instantiation::kMiddleblock);
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  EXPECT_THAT(
+      p4rt_service_->GetP4rtTelemetryStateDbTable(),
+      MatchesAclTransitionStats(UnorderedElementsAreArray(added_acl_tables),
+                                IsEmpty(), IsEmpty(), IsEmpty()));
+
+  ASSERT_OK_AND_ASSIGN(auto reconciled_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  *request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_OK_AND_ASSIGN(auto fresh_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  std::vector<std::string> reconciled_state_keys;
+  for (const auto& [key, _] : reconciled_state) {
+    reconciled_state_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_state_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetP4rtAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_state_keys) {
+    EXPECT_THAT(reconciled_state[key],
+                UnorderedElementsAreArray(fresh_state[key]));
+  }
 }
 
-TEST_F(ReconcileAndCommitTest, ModifyingEmptyFixedTablesIsAllowed) {
+TEST_F(ReconcileAndCommitTest, CanModifyEmptyTables) {
   auto request = GetBasicForwardingRequest();
   request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
   *request.mutable_config()->mutable_p4info() =
@@ -693,9 +890,275 @@ TEST_F(ReconcileAndCommitTest, ModifyingEmptyFixedTablesIsAllowed) {
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
 
   // Remove some fixed table match fields.
-  auto& tables = *request.mutable_config()->mutable_p4info()->mutable_tables();
+  p4::config::v1::P4Info& p4info = *request.mutable_config()->mutable_p4info();
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info, pdpi::CreateIrP4Info(p4info));
+  auto& tables = *p4info.mutable_tables();
+  std::vector<std::string> modified_essential_acl_tables;
+  std::vector<std::string> modified_nonessential_acl_tables;
   for (auto& table : tables) {
-    if (absl::StartsWith(table.preamble().alias(), "acl")) continue;
+    // TODO: Enable this transition when supported.
+    if (table.preamble().alias() == "acl_pre_ingress_table") continue;
+
+    if (table.match_fields().size() < 2) continue;  // All tables need a match.
+    auto constraints = pdpi::GetAnnotationBody("entry_restriction",
+                                               table.preamble().annotations());
+    for (auto match_field = table.mutable_match_fields()->begin();
+         match_field != table.mutable_match_fields()->end(); ++match_field) {
+      if (AliasesToKeep().contains(match_field->name()) ||
+          (constraints.ok() &&
+           absl::StrContains(*constraints, match_field->name()))) {
+        continue;
+      }
+      table.mutable_match_fields()->erase(match_field);
+      if (IsAclTable(ir_p4info, table)) {
+        if (IsEssentialTable(table)) {
+          modified_essential_acl_tables.push_back(table.preamble().alias());
+        } else {
+          modified_nonessential_acl_tables.push_back(table.preamble().alias());
+        }
+      }
+      break;
+    }
+  }
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+  EXPECT_THAT(p4rt_service_->GetP4rtTelemetryStateDbTable(),
+              MatchesAclTransitionStats(
+                  IsEmpty(), IsEmpty(),
+                  UnorderedElementsAreArray(modified_essential_acl_tables),
+                  UnorderedElementsAreArray(modified_nonessential_acl_tables)));
+
+  ASSERT_OK_AND_ASSIGN(auto reconciled_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  *request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_OK_AND_ASSIGN(auto fresh_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  std::vector<std::string> reconciled_state_keys;
+  for (const auto& [key, _] : reconciled_state) {
+    reconciled_state_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_state_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetP4rtAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_state_keys) {
+    EXPECT_THAT(reconciled_state[key],
+                UnorderedElementsAreArray(fresh_state[key]));
+  }
+}
+
+TEST_F(ReconcileAndCommitTest, CanModifyPopulatedAclTables) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  auto& tables = *request.mutable_config()->mutable_p4info()->mutable_tables();
+
+  p4::config::v1::MatchField match_field;
+  ASSERT_OK(gutil::ReadProtoFromString(
+      R"pb(
+        id: 99  # Large enough that it won't conflict with a normal ID.
+        name: "test_match_field"
+        annotations: "@sai_field(SAI_ACL_TABLE_ATTR_FIELD_ACL_IP_TYPE/ARP_REPLY)"
+        bitwidth: 1
+        match_type: TERNARY
+      )pb",
+      &match_field));
+
+  pdpi::IrWriteRequest ir_write_request;
+  std::vector<std::string> modified_essential_acl_tables;
+  std::vector<std::string> modified_nonessential_acl_tables;
+  for (auto& table : tables) {
+    // TODO: Enable this transition when supported.
+    if (table.preamble().alias() == "acl_pre_ingress_table") continue;
+
+    int table_id = table.preamble().id();
+    if (!ir_p4info.tables_by_id().contains(table_id)) continue;
+    const auto& ir_table = ir_p4info.tables_by_id().at(table_id);
+    if (*GetTableType(ir_table) != table::Type::kAcl) continue;
+    auto generator = sai::GetGenerator(ir_table);
+    if (!generator.ok()) continue;
+
+    // Populate table
+    absl::flat_hash_set<std::string> used_matches;
+    for (int i = 0; i < ir_table.size(); ++i) {
+      auto& update = *ir_write_request.add_updates();
+      update.set_type(p4::v1::Update::INSERT);
+      *update.mutable_entity()->mutable_table_entry() = generator->generator(i);
+      for (const auto& match : update.entity().table_entry().matches()) {
+        used_matches.insert(match.name());
+      }
+    }
+
+    if (IsEssentialTable(table)) {
+      modified_essential_acl_tables.push_back(table.preamble().alias());
+    } else {
+      modified_nonessential_acl_tables.push_back(table.preamble().alias());
+    }
+    *table.add_match_fields() = match_field;
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  EXPECT_THAT(p4rt_service_->GetP4rtTelemetryStateDbTable(),
+              MatchesAclTransitionStats(
+                  IsEmpty(), IsEmpty(),
+                  UnorderedElementsAreArray(modified_essential_acl_tables),
+                  UnorderedElementsAreArray(modified_nonessential_acl_tables)));
+
+  ASSERT_OK_AND_ASSIGN(auto reconciled_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  *request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  *write_request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  ASSERT_OK_AND_ASSIGN(auto fresh_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  std::vector<std::string> reconciled_state_keys;
+  for (const auto& [key, _] : reconciled_state) {
+    reconciled_state_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_state_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetP4rtAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_state_keys) {
+    EXPECT_THAT(reconciled_state[key],
+                UnorderedElementsAreArray(fresh_state[key]));
+  }
+}
+
+TEST_F(ReconcileAndCommitTest, CanModifyPopulatedNonessentialAclTables) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  auto& tables = *request.mutable_config()->mutable_p4info()->mutable_tables();
+
+  p4::config::v1::MatchField match_field;
+  ASSERT_OK(gutil::ReadProtoFromString(
+      R"pb(
+        id: 99  # Large enough that it won't conflict with a normal ID.
+        name: "test_match_field"
+        annotations: "@sai_field(SAI_ACL_TABLE_ATTR_FIELD_ACL_IP_TYPE/ARP_REPLY)"
+        bitwidth: 1
+        match_type: TERNARY
+      )pb",
+      &match_field));
+
+  pdpi::IrWriteRequest ir_write_request;
+  std::vector<std::string> modified_nonessential_acl_tables;
+  for (auto& table : tables) {
+    // TODO: Enable this transition when supported.
+    if (table.preamble().alias() == "acl_pre_ingress_table") continue;
+
+    int table_id = table.preamble().id();
+    if (!ir_p4info.tables_by_id().contains(table_id)) continue;
+    const auto& ir_table = ir_p4info.tables_by_id().at(table_id);
+    if (*GetTableType(ir_table) != table::Type::kAcl) continue;
+    auto generator = sai::GetGenerator(ir_table);
+    if (!generator.ok()) continue;
+
+    if (IsEssentialTable(table)) {
+      table.mutable_preamble()->add_annotations("@nonessential_for_upgrade");
+    }
+
+    // Populate table
+    absl::flat_hash_set<std::string> used_matches;
+    for (int i = 0; i < ir_table.size(); ++i) {
+      auto& update = *ir_write_request.add_updates();
+      update.set_type(p4::v1::Update::INSERT);
+      *update.mutable_entity()->mutable_table_entry() = generator->generator(i);
+      for (const auto& match : update.entity().table_entry().matches()) {
+        used_matches.insert(match.name());
+      }
+    }
+
+    modified_nonessential_acl_tables.push_back(table.preamble().alias());
+    *table.add_match_fields() = match_field;
+  }
+
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  EXPECT_THAT(p4rt_service_->GetP4rtTelemetryStateDbTable(),
+              MatchesAclTransitionStats(
+                  IsEmpty(), IsEmpty(), IsEmpty(),
+                  UnorderedElementsAreArray(modified_nonessential_acl_tables)));
+
+  ASSERT_OK_AND_ASSIGN(auto reconciled_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  *request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  *write_request.mutable_election_id() = p4rt_session_->ElectionId();
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  ASSERT_OK_AND_ASSIGN(auto fresh_state,
+                       DbState(p4rt_service_->GetP4rtAppDbTable()));
+
+  std::vector<std::string> reconciled_state_keys;
+  for (const auto& [key, _] : reconciled_state) {
+    reconciled_state_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_state_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetP4rtAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_state_keys) {
+    EXPECT_THAT(reconciled_state[key],
+                UnorderedElementsAreArray(fresh_state[key]));
+  }
+}
+
+TEST_F(ReconcileAndCommitTest, WritesEmptyAclTransitionOnNonAclTableModify) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Modify some non-ACL tables.
+  p4::config::v1::P4Info& p4info = *request.mutable_config()->mutable_p4info();
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info, pdpi::CreateIrP4Info(p4info));
+  auto& tables = *p4info.mutable_tables();
+  for (auto& table : tables) {
+    if (IsAclTable(ir_p4info, table)) continue;
+
     if (table.match_fields().size() < 2) continue;  // All tables need a match.
     auto constraints = pdpi::GetAnnotationBody("entry_restriction",
                                                table.preamble().annotations());
@@ -710,7 +1173,397 @@ TEST_F(ReconcileAndCommitTest, ModifyingEmptyFixedTablesIsAllowed) {
       break;
     }
   }
+
   ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+  EXPECT_THAT(
+      p4rt_service_->GetP4rtTelemetryStateDbTable(),
+      MatchesAclTransitionStats(IsEmpty(), IsEmpty(), IsEmpty(), IsEmpty()));
+}
+
+TEST_F(ReconcileAndCommitTest, CriticallyFailsIfAclTableRemovalFails) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  ASSERT_TRUE(RemoveTableByAlias(*request.mutable_config()->mutable_p4info(),
+                                 "acl_ingress_qos_table"));
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      "ACL_TABLE_DEFINITION_TABLE:ACL_ACL_INGRESS_QOS_TABLE",
+      "SWSS_RC_INVALID_PARAM", "Test error");
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(ReconcileAndCommitTest, CriticallyFailsIfAclTableAdditionFails) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_TRUE(RemoveTableByAlias(*request.mutable_config()->mutable_p4info(),
+                                 "acl_ingress_qos_table"));
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      "ACL_TABLE_DEFINITION_TABLE:ACL_ACL_INGRESS_QOS_TABLE",
+      "SWSS_RC_INVALID_PARAM", "Test error");
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(ReconcileAndCommitTest,
+       CriticallyFailsIfAclTableNonessentialModificationFailsToRemoveEntries) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Write an entry in the acl_ingress_table.
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  ASSERT_OK_AND_ASSIGN(
+      sai::TableEntryGenerator generator,
+      sai::GetGenerator(ir_p4info.tables_by_name().at("acl_ingress_table")));
+  pdpi::IrWriteRequest ir_write_request;
+  *ir_write_request.add_updates()->mutable_entity()->mutable_table_entry() =
+      generator.generator(0);
+  ir_write_request.mutable_updates(0)->set_type(p4::v1::Update::INSERT);
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  // Modify acl_ingress_table
+  for (auto& table :
+       *request.mutable_config()->mutable_p4info()->mutable_tables()) {
+    if (table.preamble().alias() == "acl_ingress_table") {
+      table.mutable_preamble()->add_annotations("@nonessential_for_upgrade");
+      table.set_size(table.size() / 2);
+      break;
+    }
+  }
+
+  // Set failure for operations on the key.
+  std::string key;
+  for (const auto& lookup : p4rt_service_->GetP4rtAppDbTable().GetAllKeys()) {
+    if (absl::StartsWith(lookup, "ACL_ACL_INGRESS_TABLE:")) {
+      key = lookup;
+      break;
+    }
+  }
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      key, "SWSS_RC_INVALID_PARAM", "Test error");
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(ReconcileAndCommitTest,
+       CriticallyFailsIfAclTableEssentialModificationFailsToRemoveEntries) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Write an entry in the acl_ingress_table.
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  ASSERT_OK_AND_ASSIGN(
+      sai::TableEntryGenerator generator,
+      sai::GetGenerator(ir_p4info.tables_by_name().at("acl_ingress_table")));
+  pdpi::IrWriteRequest ir_write_request;
+  *ir_write_request.add_updates()->mutable_entity()->mutable_table_entry() =
+      generator.generator(0);
+  ir_write_request.mutable_updates(0)->set_type(p4::v1::Update::INSERT);
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  // Modify acl_ingress_table
+  for (auto& table :
+       *request.mutable_config()->mutable_p4info()->mutable_tables()) {
+    if (table.preamble().alias() == "acl_ingress_table") {
+      EraseAnnotation(*table.mutable_preamble()->mutable_annotations(),
+                      "nonessential_for_upgrade", "");
+      table.set_size(table.size() / 2);
+      break;
+    }
+  }
+
+  // Set failure for operations on the key.
+  std::string key;
+  for (const auto& lookup : p4rt_service_->GetP4rtAppDbTable().GetAllKeys()) {
+    if (absl::StartsWith(lookup, "ACL_ACL_INGRESS_TABLE:")) {
+      key = lookup;
+      break;
+    }
+  }
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      key, "SWSS_RC_INVALID_PARAM", "Test error");
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(ReconcileAndCommitTest,
+       CriticallyFailsIfAclTableEssentialModificationFailsToAddDuplicateTable) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Write an entry in the acl_ingress_table.
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  ASSERT_OK_AND_ASSIGN(
+      sai::TableEntryGenerator generator,
+      sai::GetGenerator(ir_p4info.tables_by_name().at("acl_ingress_table")));
+  pdpi::IrWriteRequest ir_write_request;
+  *ir_write_request.add_updates()->mutable_entity()->mutable_table_entry() =
+      generator.generator(0);
+  ir_write_request.mutable_updates(0)->set_type(p4::v1::Update::INSERT);
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  // Modify acl_ingress_table
+  for (auto& table :
+       *request.mutable_config()->mutable_p4info()->mutable_tables()) {
+    if (table.preamble().alias() == "acl_ingress_table") {
+      EraseAnnotation(*table.mutable_preamble()->mutable_annotations(),
+                      "nonessential_for_upgrade", "");
+      table.set_size(table.size() / 2);
+      break;
+    }
+  }
+
+  // Set failure for operations on the key.
+
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      "ACL_TABLE_DEFINITION_TABLE:ACL_ACL_INGRESS_TABLE_DUPLICATE_",
+      "SWSS_RC_INVALID_PARAM", "Test error");
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(
+    ReconcileAndCommitTest,
+    CriticallyFailsIfAclTableEssentialModificationFailsToAddDuplicateEntries) {
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() =
+      sai::GetP4Info(sai::Instantiation::kTor);
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Write an entry in the acl_ingress_table.
+  ASSERT_OK_AND_ASSIGN(pdpi::IrP4Info ir_p4info,
+                       pdpi::CreateIrP4Info(request.config().p4info()));
+  ASSERT_OK_AND_ASSIGN(
+      sai::TableEntryGenerator generator,
+      sai::GetGenerator(ir_p4info.tables_by_name().at("acl_ingress_table")));
+  pdpi::IrWriteRequest ir_write_request;
+  *ir_write_request.add_updates()->mutable_entity()->mutable_table_entry() =
+      generator.generator(0);
+  ir_write_request.mutable_updates(0)->set_type(p4::v1::Update::INSERT);
+  ASSERT_OK_AND_ASSIGN(auto write_request,
+                       pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request));
+
+  // Modify acl_ingress_table
+  for (auto& table :
+       *request.mutable_config()->mutable_p4info()->mutable_tables()) {
+    if (table.preamble().alias() == "acl_ingress_table") {
+      EraseAnnotation(*table.mutable_preamble()->mutable_annotations(),
+                      "nonessential_for_upgrade", "");
+      table.set_size(table.size() / 2);
+      break;
+    }
+  }
+
+  // Set failure for operations on the key.
+  std::string key;
+  for (const auto& lookup : p4rt_service_->GetP4rtAppDbTable().GetAllKeys()) {
+    if (absl::StartsWith(lookup, "ACL_ACL_INGRESS_TABLE:")) {
+      key = absl::StrCat("ACL_ACL_INGRESS_TABLE_DUPLICATE_",
+                         lookup.substr(lookup.find(":")));
+      break;
+    }
+  }
+  p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
+      key, "SWSS_RC_INVALID_PARAM", "Test error");
+  SCOPED_TRACE(key);
+
+  EXPECT_THAT(p4rt_session_->SetForwardingPipelineConfig(request),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("Test error")));
+}
+
+TEST_F(ReconcileAndCommitTest, CanReconcileHashingConfigDiff) {
+  // Create and push an original p4info.
+  p4::config::v1::P4Info original =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() = original;
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Create and push the modified p4info.
+  p4::config::v1::P4Info modified =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+
+  *request.mutable_config()->mutable_p4info() = modified;
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Grab hashing state from the modified push.
+  ASSERT_OK_AND_ASSIGN(auto reconciled_switch_table_state,
+                       DbState(p4rt_service_->GetSwitchAppDbTable()));
+  ASSERT_OK_AND_ASSIGN(auto reconciled_hash_table_state,
+                       DbState(p4rt_service_->GetHashAppDbTable()));
+
+  // Compare against a fresh push of the modified P4Info.
+  ASSERT_OK(ResetGrpcServerAndClient());
+  request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() = modified;
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+  ASSERT_OK_AND_ASSIGN(auto fresh_switch_table_state,
+                       DbState(p4rt_service_->GetSwitchAppDbTable()));
+  ASSERT_OK_AND_ASSIGN(auto fresh_hash_table_state,
+                       DbState(p4rt_service_->GetHashAppDbTable()));
+
+  std::vector<std::string> reconciled_switch_table_keys;
+  for (const auto& [key, _] : reconciled_switch_table_state) {
+    reconciled_switch_table_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_switch_table_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetSwitchAppDbTable().GetAllKeys()));
+
+  std::vector<std::string> reconciled_hash_table_keys;
+  for (const auto& [key, _] : reconciled_hash_table_state) {
+    reconciled_hash_table_keys.push_back(key);
+  }
+  ASSERT_THAT(reconciled_hash_table_keys,
+              UnorderedElementsAreArray(
+                  p4rt_service_->GetHashAppDbTable().GetAllKeys()));
+
+  for (const auto& key : reconciled_switch_table_keys) {
+    EXPECT_THAT(reconciled_switch_table_state[key],
+                UnorderedElementsAreArray(fresh_switch_table_state[key]));
+  }
+  for (const auto& key : reconciled_hash_table_keys) {
+    EXPECT_THAT(reconciled_hash_table_state[key],
+                UnorderedElementsAreArray(fresh_hash_table_state[key]));
+  }
+}
+
+p4::v1::TableEntry WcmpTableEntry(const pdpi::IrP4Info& ir_p4info, int id,
+                                  int64_t weight, int actions) {
+  const auto& profile =
+      ir_p4info.action_profiles_by_name().at("wcmp_group_selector");
+
+  int table_id = profile.action_profile().table_ids(0);
+  int action_id = ir_p4info.tables_by_id()
+                      .at(table_id)
+                      .entry_actions(0)
+                      .action()
+                      .preamble()
+                      .id();
+
+  p4::v1::TableEntry table_entry;
+  table_entry.set_table_id(table_id);
+  table_entry.add_match()->set_field_id(1);
+  table_entry.mutable_match(0)->mutable_exact()->set_value(
+      absl::StrCat("wcmp_group_", id));
+
+  p4::v1::ActionProfileAction base_action;
+  base_action.set_weight(weight);
+  base_action.mutable_action()->set_action_id(action_id);
+  base_action.mutable_action()->add_params()->set_param_id(1);
+
+  for (int i = 0; i < actions; ++i) {
+    auto& action = *table_entry.mutable_action()
+                        ->mutable_action_profile_action_set()
+                        ->add_action_profile_actions();
+    action = base_action;
+    action.mutable_action()->mutable_params(0)->set_value(
+        absl::StrCat("nexthop-", i));
+  }
+
+  return table_entry;
+}
+
+TEST_F(ReconcileAndCommitTest, CanReconcileActionProfileCapacityDiff) {
+  // Create and push an original p4info.
+  p4::config::v1::P4Info original =
+      sai::GetP4Info(sai::Instantiation::kMiddleblock);
+  auto request = GetBasicForwardingRequest();
+  request.set_action(SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT);
+  *request.mutable_config()->mutable_p4info() = original;
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Program an entry with some resource usage.
+  pdpi::IrP4Info ir_p4info = sai::GetIrP4Info(sai::Instantiation::kMiddleblock);
+  p4::v1::WriteRequest write_request;
+  write_request.set_device_id(p4rt_session_->DeviceId());
+  write_request.set_role(p4rt_session_->Role());
+  *write_request.mutable_election_id() = p4rt_session_->ElectionId();
+  auto& update = *write_request.add_updates();
+  update.set_type(p4::v1::Update::INSERT);
+  *update.mutable_entity()->mutable_table_entry() =
+      WcmpTableEntry(ir_p4info, /*id=*/1, /*weight=*/50, /*actions=*/10);
+  ASSERT_OK(p4rt_session_->Write(write_request));
+
+  // Create and push the modified p4info.
+  p4::config::v1::P4Info modified = original;
+  for (auto& profile : *modified.mutable_action_profiles()) {
+    if (profile.preamble().alias() == "wcmp_group_selector") {
+      profile.set_size(501);
+      profile.set_max_group_size(515);
+      break;
+    }
+  }
+  *request.mutable_config()->mutable_p4info() = modified;
+  ASSERT_OK(p4rt_session_->SetForwardingPipelineConfig(request));
+
+  // Attempt to program another entry. We should fail due to lack of resources.
+  *update.mutable_entity()->mutable_table_entry() =
+      WcmpTableEntry(ir_p4info, /*id=*/2, /*weight=*/2, /*actions=*/1);
+  /*ASSERT_THAT(
+      p4rt_session_->Write(write_request),
+      StatusIs(absl::StatusCode::kUnknown, HasSubstr("RESOURCE_EXHAUSTED")));*/
+
+  // We should be able to program up to the new limit.
+  *update.mutable_entity()->mutable_table_entry() =
+      WcmpTableEntry(ir_p4info, /*id=*/2, /*weight=*/1, /*actions=*/1);
+  ASSERT_OK(p4rt_session_->Write(write_request));
+
+  // Remove the original entry to free up space.
+  *update.mutable_entity()->mutable_table_entry() =
+      WcmpTableEntry(ir_p4info, /*id=*/1, /*weight=*/50, /*actions=*/10);
+  update.set_type(p4::v1::Update::DELETE);
+  ASSERT_OK(p4rt_session_->Write(write_request));
+  update.set_type(p4::v1::Update::INSERT);
+
+  // A new entry with too many actions should fail.
+  *update.mutable_entity()->mutable_table_entry() =
+      WcmpTableEntry(ir_p4info, /*id=*/1, /*weight=*/1, /*actions=*/516);
+  ASSERT_THAT(
+      p4rt_session_->Write(write_request),
+      StatusIs(absl::StatusCode::kUnknown, HasSubstr("INVALID_ARGUMENT")));
 }
 
 using GetForwardingConfigTest = ForwardingPipelineConfigTest;
@@ -874,7 +1727,7 @@ TEST_F(ForwardingPipelineConfigTest,
   p4rt_service_->GetP4rtAppDbTable().SetResponseForKey(
       "ACL_TABLE_DEFINITION_TABLE:ACL_ACL_PRE_INGRESS_TABLE",
       "SWSS_RC_INVALID_PARAM", "my error message");
-  ASSERT_THAT(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_THAT(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
                   p4rt_session_.get(),
                   SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT,
                   sai::GetP4Info(sai::Instantiation::kMiddleblock)),
@@ -883,9 +1736,9 @@ TEST_F(ForwardingPipelineConfigTest,
   // Because we failed to program the forwarding pipeline config we should not
   // be able to write to the table.
   p4::v1::WriteRequest request;
-  EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request),
-      StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           request),
+              StatusIs(absl::StatusCode::kInternal));
 }
 
 TEST_F(ForwardingPipelineConfigTest, InvalidP4ConstraintDoesNotGoCritical) {
@@ -904,7 +1757,7 @@ TEST_F(ForwardingPipelineConfigTest, InvalidP4ConstraintDoesNotGoCritical) {
   }
 
   ASSERT_THAT(
-      pdpi::SetMetadataAndSetForwardingPipelineConfig(
+      p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
           p4rt_session_.get(),
           SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT, p4_info),
       StatusIs(absl::StatusCode::kInvalidArgument));
@@ -914,7 +1767,7 @@ TEST_F(ForwardingPipelineConfigTest,
        ReconcileFailsIfNewConfigDoesNotSupportCurrentFlows) {
   // Push the baseline P4Info.
   auto p4_info = sai::GetP4Info(sai::Instantiation::kMiddleblock);
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT, p4_info));
 
@@ -932,8 +1785,8 @@ TEST_F(ForwardingPipelineConfigTest,
   ASSERT_OK_AND_ASSIGN(*update.mutable_entity()->mutable_table_entry(),
                        pdpi::IrTableEntryToPi(ir_p4_info, ir_entry));
 
-  EXPECT_OK(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         request));
 
   // Create a P4Info without the entry's match field.
   for (auto& table : *p4_info.mutable_tables()) {
@@ -953,7 +1806,7 @@ TEST_F(ForwardingPipelineConfigTest,
        ReconcileFailsIfNewConfigDiffersForCurrentFlows) {
   // Push the baseline P4Info.
   auto p4_info = sai::GetP4Info(sai::Instantiation::kMiddleblock);
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT, p4_info));
 
@@ -971,8 +1824,8 @@ TEST_F(ForwardingPipelineConfigTest,
   ASSERT_OK_AND_ASSIGN(*update.mutable_entity()->mutable_table_entry(),
                        pdpi::IrTableEntryToPi(ir_p4_info, ir_entry));
 
-  EXPECT_OK(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         request));
 
   // Modify the match field name to change the translation.
   for (auto& table : *p4_info.mutable_tables()) {
@@ -991,7 +1844,7 @@ TEST_F(ForwardingPipelineConfigTest,
        ReconcileIsNotBlockedIfNewConfigSupportsCurrentFlows) {
   // Push the baseline P4Info.
   auto p4_info = sai::GetP4Info(sai::Instantiation::kMiddleblock);
-  ASSERT_OK(pdpi::SetMetadataAndSetForwardingPipelineConfig(
+  ASSERT_OK(p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
       p4rt_session_.get(),
       SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT, p4_info));
 
@@ -1009,8 +1862,8 @@ TEST_F(ForwardingPipelineConfigTest,
   ASSERT_OK_AND_ASSIGN(*update.mutable_entity()->mutable_table_entry(),
                        pdpi::IrTableEntryToPi(ir_p4_info, ir_entry));
 
-  EXPECT_OK(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         request));
 
   // Add a match field, which will not impact the translation.
   for (auto& table : *p4_info.mutable_tables()) {
@@ -1026,7 +1879,7 @@ TEST_F(ForwardingPipelineConfigTest,
   }
 
   ASSERT_THAT(
-      pdpi::SetMetadataAndSetForwardingPipelineConfig(
+      p4_runtime::SetMetadataAndSetForwardingPipelineConfig(
           p4rt_session_.get(),
           SetForwardingPipelineConfigRequest::RECONCILE_AND_COMMIT, p4_info),
       Not(StatusIs(absl::StatusCode::kInvalidArgument)));

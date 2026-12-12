@@ -25,8 +25,9 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
+#include "gutil/collections.h"
+#include "gutil/ordered_map.h"
+#include "gutil/status.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
 #include "p4_constraints/ast.h"
@@ -40,9 +41,8 @@
 #include "p4_fuzzer/fuzz_util.h"
 #include "p4_fuzzer/fuzzer_config.h"
 #include "p4_fuzzer/switch_state.h"
-#include "p4_pdpi/internal/ordered_map.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/ir_properties.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/ir_properties.h"
 
 namespace p4_fuzzer {
 namespace {
@@ -141,9 +141,9 @@ absl::StatusOr<TableEntry> FuzzValidConstrainedTableEntry(
                    ConstraintSolver::Create(*table_info, skip_key));
 
   if (additional_constraint_ast.has_value()) {
-    ASSIGN_OR_RETURN(bool constraint_added, constraint_solver.AddConstraint(
-                                                *additional_constraint_ast,
-                                                additional_constraint_source));
+    ASSIGN_OR_RETURN(
+        bool constraint_added,
+        constraint_solver.AddTableConstraint(*additional_constraint));
     if (!constraint_added) {
       return gutil::InvalidArgumentErrorBuilder()
              << "additional constraint '" << *additional_constraint
@@ -156,7 +156,7 @@ absl::StatusOr<TableEntry> FuzzValidConstrainedTableEntry(
   // priority, skipping if the initial value yields an unsatisfiable constraint.
   if (table.requires_priority()) {
     RETURN_IF_ERROR(constraint_solver
-                        .AddConstraint(absl::Substitute(
+                        .AddTableConstraint(absl::Substitute(
                             "::priority == $0",
                             static_cast<int>(FuzzUint64(&gen, /*bits=*/16))))
                         .status());
@@ -165,7 +165,8 @@ absl::StatusOr<TableEntry> FuzzValidConstrainedTableEntry(
   // TODO: Add additional randomness for match fields too before
   // generating a model.
 
-  ASSIGN_OR_RETURN(TableEntry table_entry, constraint_solver.ConcretizeEntry());
+  ASSIGN_OR_RETURN(TableEntry table_entry,
+                   constraint_solver.ConcretizeEntryKey());
 
   // Construct a set of match field names that are disabled for constraint
   // fuzzing.
@@ -199,7 +200,7 @@ absl::StatusOr<TableEntry> FuzzValidConstrainedTableEntry(
 
   // Fuzz all skipped keys normally.
   for (const auto& [name, match_field_def] :
-       Ordered(table.match_fields_by_name())) {
+       gutil::AsOrderedView(table.match_fields_by_name())) {
     ASSIGN_OR_RETURN(std::string fully_qualified_name,
                      GetFullyQualifiedMatchFieldName(table, match_field_def));
     if (IsDisabledForFuzzing(config, fully_qualified_name)) {

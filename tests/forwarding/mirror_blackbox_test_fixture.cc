@@ -1,8 +1,8 @@
 #include "tests/forwarding/mirror_blackbox_test_fixture.h"
 
 #include "gtest/gtest.h"
-#include "gutil/gutil/status_matchers.h"
-#include "proto/gnmi/gnmi.pb.h"
+#include "gutil/status_matchers.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
 #include "sai_p4/instantiations/google/sai_p4info.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "tests/lib/switch_test_setup_helpers.h"
@@ -27,10 +27,8 @@ void MirrorBlackboxTestFixture::SetUp() {
 void MirrorBlackboxTestFixture::TearDown() {
   // Clear all table entries to leave the sut and control switch in a clean
   // state.
-  EXPECT_OK(pdpi::ClearTableEntries(&GetSutP4RuntimeSession()));
-  EXPECT_OK(pdpi::ClearTableEntries(&GetControlP4RuntimeSession()));
-
-  MirrorTestbedFixture::TearDown();
+  EXPECT_OK(p4_runtime::ClearTableEntries(&GetSutP4RuntimeSession()));
+  EXPECT_OK(p4_runtime::ClearTableEntries(&GetControlP4RuntimeSession()));
 }
 
 }  // namespace pins_test

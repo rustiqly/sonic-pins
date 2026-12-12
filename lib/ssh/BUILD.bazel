@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
@@ -22,7 +25,7 @@ cc_library(
     hdrs = ["linux_ssh_helper.h"],
     deps = [
         "//thinkit:ssh_client",
-	"@com_google_absl//absl/status",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
@@ -36,7 +39,7 @@ cc_library(
     deps = [
         ":linux_ssh_helper",
         "//thinkit:ssh_client",
-	"@com_google_absl//absl/status",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
@@ -47,6 +50,7 @@ cc_library(
 cc_test(
     name = "mock_linux_ssh_helper_test",
     srcs = ["mock_linux_ssh_helper_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_linux_ssh_helper",
         "@com_google_googletest//:gtest_main",
@@ -58,9 +62,9 @@ cc_library(
     testonly = 1,
     srcs = ["ssh_wrapper_client.cc"],
     hdrs = ["ssh_wrapper_client.h"],
+    copts = ["-std=c++20"],
     deps = [
         ":linux_ssh_helper",
-        "//gutil/gutil:status",
         "//thinkit:ssh_client",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status",
@@ -68,6 +72,7 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
+        "@com_google_gutil//gutil:status",
     ],
 )
 
@@ -75,16 +80,17 @@ cc_library(
     name = "common_ssh_util",
     srcs = ["common_ssh_util.cc"],
     hdrs = ["common_ssh_util.h"],
+    copts = ["-std=c++20"],
     deps = [
-	":linux_ssh_helper",
+        ":linux_ssh_helper",
         "//thinkit:ssh_client",
-	"@com_google_absl//absl/base:no_destructor",
-	"@com_google_absl//absl/log",
+        "@com_google_absl//absl/base:no_destructor",
+        "@com_google_absl//absl/log",
         "@com_google_absl//absl/status:statusor",
-	"@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
-	"@com_google_absl//absl/types:span",
+        "@com_google_absl//absl/types:span",
     ],
 )

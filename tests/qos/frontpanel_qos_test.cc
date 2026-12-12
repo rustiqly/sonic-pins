@@ -33,6 +33,7 @@
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -46,29 +47,29 @@
 #include "absl/types/span.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/ordered_map.h"
+#include "gutil/proto.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/ixia_helper.h"
 #include "lib/ixia_helper.pb.h"
 #include "lib/utils/json_utils.h"
 #include "lib/validator/validator_lib.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/internal/ordered_map.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/netaddr/ipv4_address.h"
-#include "p4_pdpi/netaddr/ipv6_address.h"
-#include "p4_pdpi/netaddr/mac_address.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/p4_runtime_session_extras.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "p4_pdpi/pd.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/netaddr/ipv6_address.h"
+#include "p4_infra/netaddr/mac_address.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/pd.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/p4_runtime/p4_runtime_session_extras.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "sai_p4/instantiations/google/test_tools/test_entries.h"
 #include "tests/forwarding/util.h"
@@ -82,6 +83,7 @@
 
 namespace pins_test {
 
+using ::gutil::AsOrderedView;
 using ::gutil::IsOkAndHolds;
 using ::json_yang::FormatJsonBestEffort;
 using ::testing::Contains;
@@ -524,7 +526,7 @@ TEST_P(FrontpanelQosTest,
   // Configure the switch to send all incoming packets out of the chosen egress
   // port.
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt,
+      std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt,
       ConfigureSwitchAndReturnP4RuntimeSession(
           testbed->Sut(), /*gnmi_config=*/std::nullopt, GetParam().p4info));
   netaddr::Ipv6Address kIpv6McastAddresses[64];
@@ -541,7 +543,8 @@ TEST_P(FrontpanelQosTest,
         auto entries, ConstructEntriesToForwardMcastTrafficToGivenPort(
                           ir_p4info, kSutEgressPortP4rtId, kIpv6McastAddresses,
                           kIpv4McastAddresses, 64));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
   }
   if (GetParam().queue_by_dscp.has_value()) {
     ASSERT_OK_AND_ASSIGN(std::vector<p4::v1::Entity> entities,
@@ -552,7 +555,8 @@ TEST_P(FrontpanelQosTest,
                                  /*rewrite_options*/ kNextHopRewriteOptions)
                              .LogPdEntries()
                              .GetDedupedPiEntities(ir_p4info));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
   }
 
   // Fix test parameters and PIRs (peak information rates, in bytes
@@ -741,6 +745,7 @@ TEST_P(FrontpanelQosTest,
           (kDscpsByQueueName == kDscpsByMulticastQueueName);
 
       QueueCounters kInitialQueueCounters;
+      Counters kInitialPortCounters;
       // Actual testing -- inject test IPv4 and IPv6 packets for each DSCP,
       // and check the behavior is as eexpted.
       constexpr int kMaxDscp = 63;
@@ -785,6 +790,9 @@ TEST_P(FrontpanelQosTest,
             ASSERT_OK_AND_ASSIGN(
                 kInitialQueueCounters,
                 GetGnmiQueueCounters(kSutEgressPort, kTargetQueue, *gnmi_stub));
+            ASSERT_OK_AND_ASSIGN(
+                kInitialPortCounters,
+                GetCountersForInterface(kSutEgressPort, *gnmi_stub));
           }
           // Configure & start test packet flow.
           const std::string kTrafficName =
@@ -904,6 +912,17 @@ TEST_P(FrontpanelQosTest,
             } while (TotalPacketsForQueue(delta_counters) <
                          kIxiaTrafficStats.num_tx_frames() &&
                      absl::Now() < kDeadline);
+            ASSERT_OK_AND_ASSIGN(
+                Counters final_port_counters,
+                GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+
+            SCOPED_TRACE(
+                absl::StrCat("port counters incremented by ",
+                             kInitialPortCounters - final_port_counters));
+            SCOPED_TRACE(
+                absl::StrCat("Initial port counters: ", kInitialPortCounters));
+            SCOPED_TRACE(
+                absl::StrCat("Final port counters: ", final_port_counters));
             LOG(INFO) << "queue counters incremented by " << delta_counters;
             LOG(INFO) << "Queue Counters.\nBefore: "
                       << ToString(kInitialQueueCounters)
@@ -953,7 +972,7 @@ TEST_P(FrontpanelQosTest,
 //   We expect each round robin queue to forward a portion of traffic that is
 //   proportional to the queue's weight.
 // - Auxilliary IPv4 traffic to a strictly prioritized queue, at 95% line rate.
-//   This reduces the available bandwith for the round-robin-scheduled queues
+//   This reduces the available bandwidth for the round-robin-scheduled queues
 //   to 5%, which ensures all round robin queues remain nonempty and the
 //   scheduler is able to schedule packets based on weights assigned.
 TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
@@ -976,8 +995,8 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
   thinkit::Switch &sut = testbed->Sut();
   // Pick 3 SUT ports connected to the Ixia, 2 for receiving test packets and
   // 1 for forwarding them back. We use the faster links for injecting packets
-  // so we can oversubsribe the egress port. We inject the traffic for the
-  // round-robin queues via one ingress port, and auxilliary traffic for a
+  // so we can oversubscribe the egress port. We inject the traffic for the
+  // round-robin queues via one ingress port, and auxiliary traffic for a
   // strictly-prioritized queue via another ingress port.
   LOG(INFO) << "picking test packet links";
   ASSERT_OK_AND_ASSIGN(auto gnmi_stub, sut.CreateGnmiStub());
@@ -1024,7 +1043,7 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
   // Configure the switch to send all incoming packets out of the chosen egress
   // port.
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt,
+      std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt,
       ConfigureSwitchAndReturnP4RuntimeSession(
           testbed->Sut(), /*gnmi_config=*/std::nullopt, GetParam().p4info));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
@@ -1037,7 +1056,7 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
                                /*rewrite_options*/ kNextHopRewriteOptions)
                            .LogPdEntries()
                            .GetDedupedPiEntities(ir_p4info));
-  ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
+  ASSERT_OK(p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
 
   // Figure out which DSCPs to use for each queue.
   using DscpsByQueueName = absl::flat_hash_map<std::string, std::vector<int>>;
@@ -1206,7 +1225,7 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
       queue_by_traffic_item_name[kTrafficName] = queue_name;
     }
   }
-  // Set up auxilliary traffic to strictly prioritized queue.
+  // Set up auxiliary traffic to strictly prioritized queue.
   const std::string kAuxiliaryTrafficName = absl::StrFormat(
       "Auxiliary IPv4 packets with DSCP %d targeting strictly prioritized "
       "queue '%s' with PIR = %d bytes/second",
@@ -1235,9 +1254,12 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
     ASSERT_OK(DoNsfRebootAndWaitForSwitchReadyOrRecover(
         testbed.get(), *GetParam().ssh_client_for_nsf));
     // Create a new P4rt session after NSF Reboot
-    ASSERT_OK_AND_ASSIGN(sut_p4rt, pdpi::P4RuntimeSession::Create(sut));
+    ASSERT_OK_AND_ASSIGN(sut_p4rt, p4_runtime::P4RuntimeSession::Create(sut));
   }
   // Start traffic.
+  Counters kInitialPortCounters;
+  ASSERT_OK_AND_ASSIGN(kInitialPortCounters,
+                       GetCountersForInterface(kSutEgressPort, *gnmi_stub));
   LOG(INFO) << "starting traffic";
   ASSERT_OK(ixia::StartTraffic(traffic_items, kIxiaHandle, *testbed));
   auto stop_traffic = absl::Cleanup(
@@ -1247,7 +1269,7 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
   LOG(INFO) << "clearing table entries to limit buffer drainage after "
                "traffic is stopped";
 
-  ASSERT_OK(pdpi::ClearEntities(*sut_p4rt));
+  ASSERT_OK(p4_runtime::ClearEntities(*sut_p4rt));
   LOG(INFO) << "table entries cleared; stopping traffic";
   std::move(stop_traffic).Invoke();
 
@@ -1255,9 +1277,17 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
   // weights.
   ASSERT_OK_AND_ASSIGN(const ixia::TrafficStats kTrafficStats,
                        ixia::GetAllTrafficItemStats(kIxiaHandle, *testbed));
+
+  ASSERT_OK_AND_ASSIGN(Counters final_port_counters,
+                       GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+
+  SCOPED_TRACE(absl::StrCat("port counters incremented by ",
+                            final_port_counters - kInitialPortCounters));
+  SCOPED_TRACE(absl::StrCat("Initial port counters: ", kInitialPortCounters));
+  SCOPED_TRACE(absl::StrCat("Final port counters: ", final_port_counters));
   absl::flat_hash_map<std::string, int64_t> num_rx_frames_by_queue;
   for (auto &[traffic_item_name, stats] :
-       Ordered(kTrafficStats.stats_by_traffic_item())) {
+       AsOrderedView(kTrafficStats.stats_by_traffic_item())) {
     if (traffic_item_name == kAuxiliaryTrafficName) continue;
     ASSERT_OK_AND_ASSIGN(
         std::string queue,
@@ -1299,9 +1329,9 @@ TEST_P(FrontpanelQosTest, WeightedRoundRobinWeightsAreRespected) {
 // prioritized over all lower-priority queues.
 // We test one strict "queue under test" at a time by injecting two types of
 // traffic:
-// - Main traffic: IPv{4,6} packets targetting the strict queue, at >= 100%
+// - Main traffic: IPv{4,6} packets targeting the strict queue, at >= 100%
 //   egress line rate.
-// - Background traffic: mixed IPv{4,6} packets targetting all queues, at 100%
+// - Background traffic: mixed IPv{4,6} packets targeting all queues, at 100%
 //   egress line rate overall.
 //
 // We then verify that the queue under test forwards traffic at a rate
@@ -1324,8 +1354,8 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
 
   // Pick 3 SUT ports connected to the Ixia, 2 for receiving test packets and
   // 1 for forwarding them back. We use the faster links for injecting packets
-  // so we can oversubsribe the egress port. We inject the traffic for the
-  // round-robin queues via one ingress port, and auxilliary traffic for a
+  // so we can oversubscribe the egress port. We inject the traffic for the
+  // round-robin queues via one ingress port, and auxiliary traffic for a
   // strictly-prioritized queue via another ingress port.
   LOG(INFO) << "picking test packet links";
   ASSERT_OK_AND_ASSIGN(auto gnmi_stub, testbed->Sut().CreateGnmiStub());
@@ -1373,7 +1403,7 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
   // Configure the switch to send all incoming packets out of the chosen egress
   // port.
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt,
+      std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt,
       ConfigureSwitchAndReturnP4RuntimeSession(
           testbed->Sut(), /*gnmi_config=*/std::nullopt, GetParam().p4info));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
@@ -1394,7 +1424,8 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
         auto entries, ConstructEntriesToForwardMcastTrafficToGivenPort(
                           ir_p4info, kSutEgressPortP4rtId, kIpv6McastAddresses,
                           kIpv4McastAddresses, /*num_mcast_addresses=*/64));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
     ASSERT_OK_AND_ASSIGN(
         kDscpsByQueueName,
         GetQueueToDscpsMapping(*GetParam().multicast_queue_by_dscp));
@@ -1409,7 +1440,8 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
                                  /*rewrite_options*/ kNextHopRewriteOptions)
                              .LogPdEntries()
                              .GetDedupedPiEntities(ir_p4info));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
     ASSERT_OK_AND_ASSIGN(kDscpsByQueueName,
                          GetQueueToDscpsMapping(*GetParam().queue_by_dscp));
   } else {
@@ -1498,9 +1530,9 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
 
     // We run the test in two variants:
     // - Without CIRs. In this case, the strict queue under test competes
-    //   for egress bandwith only with higher prioritized strict queues.
+    //   for egress bandwidth only with higher prioritized strict queues.
     // - With CIRs. In this case, the strict queue under test competes
-    //   for egress bandwith also with all queues with a CIR, since CIRs get
+    //   for egress bandwidth also with all queues with a CIR, since CIRs get
     //   served first. We configure CIRs uniformly, for round robin queues only.
     for (const double kCirsFractionOfEgressLineRate : {0., .40}) {
       SCOPED_TRACE(absl::StrCat("CIR fraction of egress line rate: ",
@@ -1540,7 +1572,7 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
         }
       });
       for (bool ipv4 : {true, false}) {
-        // Configuring main traffic targetting queue under test.
+        // Configuring main traffic targeting queue under test.
         {
           ASSERT_THAT(kDscpsByQueueName,
                       Optional(Contains(
@@ -1685,6 +1717,18 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
           LOG(INFO) << "NSF reboot complete, sending traffic again to ensure "
                        "the forwarding traffic is not disrupted.";
         }
+        bool not_after_nsf_reboot =
+            !GetParam().nsf_reboot ||
+            test_operation == TestOperations::NsfRebootAndTrafficTest;
+        Counters kInitialPortCounters;
+        if (not_after_nsf_reboot) {
+          // Get initial port counters after NSF Reboot is complete since
+          // gnmi calls cannot be made during NSF reboot.
+          ASSERT_OK_AND_ASSIGN(
+              kInitialPortCounters,
+              GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+        }
+
         // Run traffic for a while, then obtain stats.
         LOG(INFO) << "starting traffic (" << traffic_items.size() << " items)";
         // Occasionally the Ixia API cannot keep up and starting traffic
@@ -1703,6 +1747,23 @@ TEST_P(FrontpanelQosTest, StrictQueuesAreStrictlyPrioritized) {
         ASSERT_OK_AND_ASSIGN(
             const ixia::TrafficStats kTrafficStats,
             ixia::GetAllTrafficItemStats(kIxiaHandle, *testbed));
+        
+        if (not_after_nsf_reboot) {
+          // Get port counters after NSF Reboot is complete since
+          // gnmi calls cannot be made during NSF reboot.
+          ASSERT_OK_AND_ASSIGN(
+              Counters final_port_counters,
+              GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+
+          SCOPED_TRACE(
+              absl::StrCat("port counters incremented by ",
+                           final_port_counters - kInitialPortCounters));
+          SCOPED_TRACE(
+              absl::StrCat("Initial port counters: ", kInitialPortCounters));
+          SCOPED_TRACE(
+              absl::StrCat("Final port counters: ", final_port_counters));
+        }
+
         LOG(INFO) << "validating traffic stats against expectation";
         double bytes_per_second_received = 0;
         for (auto &[traffic_item, stats] :
@@ -1862,7 +1923,7 @@ TEST_P(FrontpanelQosTest, TestWredEcnMarking) {
   thinkit::Switch &sut = testbed->Sut();
   // Set up P4Runtime session.
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<pdpi::P4RuntimeSession> sut_p4_session,
+      std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4_session,
       pins_test::ConfigureSwitchAndReturnP4RuntimeSession(
           sut, /*gnmi_config=*/absl::nullopt, GetParam().p4info));
 
@@ -2003,14 +2064,15 @@ TEST_P(FrontpanelQosTest, TestWredEcnMarking) {
   ASSERT_OK(testbed->Environment().StoreTestArtifact("pd_entries.textproto",
                                                      kTableEntries));
 
-  ASSERT_OK(pdpi::InstallPdTableEntries(*sut_p4_session, kTableEntries));
+  ASSERT_OK(p4_runtime::InstallPdTableEntries(*sut_p4_session, kTableEntries));
 
   if (GetParam().nsf_reboot) {
     // Traffic is verified only once after NSF Reboot is complete.
     ASSERT_OK(DoNsfRebootAndWaitForSwitchReadyOrRecover(
         testbed.get(), *GetParam().ssh_client_for_nsf));
     // Create a new P4rt session after NSF Reboot
-    ASSERT_OK_AND_ASSIGN(sut_p4_session, pdpi::P4RuntimeSession::Create(sut));
+    ASSERT_OK_AND_ASSIGN(sut_p4_session,
+                         p4_runtime::P4RuntimeSession::Create(sut));
   }
 
   // Listen for punted packets from the SUT.
@@ -2127,6 +2189,9 @@ TEST_P(FrontpanelQosTest, TestWredEcnMarking) {
 
         ResetEcnTestPacketCounters(packet_receive_info);
 
+        Counters kInitialPortCounters;
+        ASSERT_OK_AND_ASSIGN(kInitialPortCounters,
+                             GetCountersForInterface(kSutOutPort, *gnmi_stub));
         ASSERT_OK(pins::TryUpToNTimes(3, /*delay=*/absl::Seconds(1), [&] {
           return pins_test::ixia::StartTraffic(ixia_setup_result.traffic_refs,
                                                ixia_setup_result.topology_ref,
@@ -2163,13 +2228,27 @@ TEST_P(FrontpanelQosTest, TestWredEcnMarking) {
         // Wait for a bit to collect queue statistics.
         constexpr absl::Duration kQueueStatsWaitTime = absl::Seconds(5);
         absl::SleepFor(kQueueStatsWaitTime);
+        
+        ASSERT_OK_AND_ASSIGN(Counters final_port_counters,
+                             GetCountersForInterface(kSutOutPort, *gnmi_stub));
+
+        SCOPED_TRACE(absl::StrCat("port counters incremented by ",
+                                  final_port_counters - kInitialPortCounters));
+        SCOPED_TRACE(
+            absl::StrCat("Initial port counters: ", kInitialPortCounters));
+        SCOPED_TRACE(
+            absl::StrCat("Final port counters: ", final_port_counters));
 
         // Read counters of the target queue.
         ASSERT_OK_AND_ASSIGN(
             const QueueCounters queue_counters_after_test_packet,
             GetGnmiQueueCounters(/*port=*/kSutOutPort,
                                  /*queue=*/target_queue, *gnmi_stub));
-
+        
+        SCOPED_TRACE(absl::StrCat("Queue counters before test packet: ",
+                                  ToString(queue_counters_before_test_packet)));
+        SCOPED_TRACE(absl::StrCat("Queue counters after test packet: ",
+                                  ToString(queue_counters_after_test_packet)));
         // This test expects WRED config to only mark packets and not
         // drop. Expect no drops in target queue and queue transmit
         // counter increments.
@@ -2214,7 +2293,7 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
 
   // Pick 3 SUT ports connected to the Ixia, 2 for receiving test packets and
   // 1 for forwarding them back. We use the faster links for injecting packets
-  // so we can oversubsribe the egress port.
+  // so we can oversubscribe the egress port.
   LOG(INFO) << "picking test packet links";
   ASSERT_OK_AND_ASSIGN(auto gnmi_stub, testbed->Sut().CreateGnmiStub());
   // Get Ixia connected links.
@@ -2251,7 +2330,7 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
 
   // Configure the switch to send all incoming packets out of the chosen egress
   // port.
-  ASSERT_OK_AND_ASSIGN(std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt,
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt,
                        ConfigureSwitchAndReturnP4RuntimeSession(
                            testbed->Sut(), /*gnmi_config=*/std::nullopt,
                            GetParam().default_params.p4info));
@@ -2267,7 +2346,8 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
                                  /*rewrite_options*/ kNextHopRewriteOptions)
                              .LogPdEntries()
                              .GetDedupedPiEntities(ir_p4info));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entities));
   }
 
   netaddr::Ipv6Address kIpv6McastAddresses[64];
@@ -2280,14 +2360,14 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
 
   // Install entries for multicast queues.
   if (GetParam().default_params.multicast_queue_by_dscp.has_value()) {
-
     ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
-                         pdpi::GetIrP4Info(*sut_p4rt));
+                         p4_runtime::GetIrP4Info(*sut_p4rt));
     ASSERT_OK_AND_ASSIGN(
         auto entries, ConstructEntriesToForwardMcastTrafficToGivenPort(
                           ir_p4info, kSutEgressPortP4rtId, kIpv6McastAddresses,
                           kIpv4McastAddresses, 64));
-    ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
+    ASSERT_OK(
+        p4_runtime::InstallPiEntities(sut_p4rt.get(), ir_p4info, entries));
   }
 
   // Before we update the scheduler config, save the current config and
@@ -2525,6 +2605,10 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
       ASSERT_OK(DoNsfRebootAndWaitForSwitchReadyOrRecover(
           testbed.get(), *GetParam().default_params.ssh_client_for_nsf));
     }
+    Counters kInitialPortCounters;
+    ASSERT_OK_AND_ASSIGN(kInitialPortCounters,
+                         GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+
     // Start traffic.
     LOG(INFO) << "starting traffic";
     ASSERT_OK(ixia::StartTraffic(traffic_items, kIxiaHandle, *testbed));
@@ -2536,10 +2620,17 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
     // config.
     ASSERT_OK_AND_ASSIGN(const ixia::TrafficStats kTrafficStats,
                          ixia::GetAllTrafficItemStats(kIxiaHandle, *testbed));
+    
+    ASSERT_OK_AND_ASSIGN(Counters final_port_counters,
+                         GetCountersForInterface(kSutEgressPort, *gnmi_stub));
+    SCOPED_TRACE(absl::StrCat("port counters incremented by ",
+                              final_port_counters - kInitialPortCounters));
+    SCOPED_TRACE(absl::StrCat("Initial port counters: ", kInitialPortCounters));
+    SCOPED_TRACE(absl::StrCat("Final port counters: ", final_port_counters));
 
     absl::flat_hash_map<int, int64_t> rx_frames_by_buffer_config;
     for (auto &[traffic_item_name, stats] :
-         Ordered(kTrafficStats.stats_by_traffic_item())) {
+         AsOrderedView(kTrafficStats.stats_by_traffic_item())) {
       ASSERT_OK_AND_ASSIGN(
           int config, gutil::FindOrStatus(buffer_config_by_traffic_item_name,
                                           traffic_item_name));
@@ -2551,7 +2642,7 @@ TEST_P(FrontpanelBufferTest, BufferCarving) {
 
     int64_t lower_config_num_rx_frames = -1;
     int lower_config = -1;
-    for (auto &[config, num_rx_frames] : Ordered(rx_frames_by_buffer_config)) {
+    for (auto &[config, num_rx_frames] : AsOrderedView(rx_frames_by_buffer_config)) {
       LOG(INFO) << "Config: " << absl::StrFormat("%2d", config)
                 << " Num rx frames: " << num_rx_frames;
       EXPECT_GT(num_rx_frames, lower_config_num_rx_frames);

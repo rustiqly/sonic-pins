@@ -14,6 +14,8 @@
 #
 # PINS test functions that can be run on any infrastructure that supports ThinKit.
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
@@ -28,24 +30,19 @@ cc_library(
     hdrs = [
         "mtu_tests.h",
     ],
+    copts = ["-std=c++20"],
     deps = [
-        "//gutil/gutil:collections",
-        "//gutil/gutil:proto",
-        "//gutil/gutil:status_matchers",
-        "//gutil/gutil:testing",
         "//lib/basic_traffic",
         "//lib/basic_traffic:basic_p4rt_util",
         "//lib/gnmi:gnmi_helper",
         "//lib/p4rt:p4rt_programming_context",
         "//lib/utils:generic_testbed_utils",
-        "//p4_pdpi:ir",
-        "//p4_pdpi:ir_cc_proto",
-        "//p4_pdpi:p4_runtime_session",
-        "//p4_pdpi:pd",
-        "//p4_pdpi/netaddr:ipv4_address",
-        "//p4_pdpi/netaddr:ipv6_address",
-        "//p4_pdpi/packetlib",
-        "//p4_pdpi/packetlib:packetlib_cc_proto",
+        "//p4_infra/p4_pdpi:ir",
+        "//p4_infra/p4_pdpi:ir_cc_proto",
+        "//p4_infra/p4_pdpi:pd",
+        "//p4_infra/p4_runtime:p4_runtime_session",
+        "//p4_infra/packetlib",
+        "//p4_infra/packetlib:packetlib_cc_proto",
         "//sai_p4/instantiations/google:sai_pd_cc_proto",
         "//tests/forwarding:util",
         "//tests/lib:switch_test_setup_helpers",
@@ -54,7 +51,6 @@ cc_library(
         "//thinkit:generic_testbed_fixture",
         "//thinkit:switch",
         "//thinkit/proto:generic_testbed_cc_proto",
-        "@com_github_p4lang_p4runtime//:p4runtime_cc_proto",
         "@com_google_absl//absl/base:config",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
@@ -64,6 +60,11 @@ cc_library(
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
         "@com_google_googletest//:gtest",
+        "@com_google_gutil//gutil:collections",
+        "@com_google_gutil//gutil:proto",
+        "@com_google_gutil//gutil:status_matchers",
+        "@com_google_gutil//gutil:testing",
+        "@p4runtime//proto/p4/v1:p4runtime_cc_proto",
     ],
     alwayslink = True,
 )

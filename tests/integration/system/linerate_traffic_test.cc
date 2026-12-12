@@ -46,27 +46,26 @@
 #include "gmock/gmock.h"
 #include "grpcpp/client_context.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/proto.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/utils/generic_testbed_utils.h"
 #include "lib/utils/json_utils.h"
 #include "lib/validator/validator_lib.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/internal/ordered_map.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/netaddr/ipv4_address.h"
-#include "p4_pdpi/netaddr/ipv6_address.h"
-#include "p4_pdpi/netaddr/mac_address.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "p4_pdpi/pd.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/netaddr/ipv6_address.h"
+#include "p4_infra/netaddr/mac_address.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/pd.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "tests/forwarding/util.h"
 #include "tests/lib/switch_test_setup_helpers.h"
@@ -82,19 +81,19 @@ using ::otg::Openapi;
 // Installs the given table `entries` using the given P4Runtime session,
 // respecting dependencies between entries by sequencing them into batches
 // according to `p4info`.
-absl::Status InstallPdTableEntries(const sai::TableEntries &entries,
-                                   const pdpi::IrP4Info &p4info,
-                                   pdpi::P4RuntimeSession &p4rt_session) {
+absl::Status InstallPdTableEntries(const sai::TableEntries& entries,
+                                   const pdpi::IrP4Info& p4info,
+                                   p4_runtime::P4RuntimeSession& p4rt_session) {
   std::vector<p4::v1::TableEntry> pi_entries;
   for (const sai::TableEntry &entry : entries.entries()) {
     ASSIGN_OR_RETURN(pi_entries.emplace_back(),
                      pdpi::PartialPdTableEntryToPiTableEntry(p4info, entry));
   }
-  return pdpi::InstallPiTableEntries(&p4rt_session, p4info, pi_entries);
+  return p4_runtime::InstallPiTableEntries(&p4rt_session, p4info, pi_entries);
 }
-absl::Status InstallPdTableEntries(const sai::TableEntries &entries,
-                                   const p4::config::v1::P4Info &p4info,
-                                   pdpi::P4RuntimeSession &p4rt_session) {
+absl::Status InstallPdTableEntries(const sai::TableEntries& entries,
+                                   const p4::config::v1::P4Info& p4info,
+                                   p4_runtime::P4RuntimeSession& p4rt_session) {
   ASSIGN_OR_RETURN(pdpi::IrP4Info ir_p4info, pdpi::CreateIrP4Info(p4info));
   return InstallPdTableEntries(entries, ir_p4info, p4rt_session);
 }
@@ -198,7 +197,8 @@ TEST_P(LineRateTrafficTest, PortToPortLineRateTrafficTest) {
   const std::string kSutEgressPort = up_links[1].sut_interface;
   const std::string kIxiaSrcLoc = up_links[0].peer_traffic_location;
   const std::string kIxiaDstLoc = up_links[1].peer_traffic_location;
-  Openapi::StubInterface *traffic_client = testbed->GetTrafficClient();
+  ASSERT_OK_AND_ASSIGN(Openapi::StubInterface * traffic_client,
+                       testbed->GetTrafficClient());
   LOG(INFO) << absl::StrFormat(
       "Test packet route: [Ixia: %s] => [SUT: %s] -> [SUT: %s] => [Ixia: %s]",
       kIxiaSrcPort, kSutIngressPort, kSutEgressPort, kIxiaDstPort);
@@ -213,7 +213,7 @@ TEST_P(LineRateTrafficTest, PortToPortLineRateTrafficTest) {
   // Configure the switch to send all incoming packets out of the chosen egress
   // port.
   ASSERT_OK_AND_ASSIGN(
-      std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt,
+      std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt,
       ConfigureSwitchAndReturnP4RuntimeSession(
           testbed->Sut(), /*gnmi_config=*/std::nullopt, GetParam().p4info));
   ASSERT_OK_AND_ASSIGN(

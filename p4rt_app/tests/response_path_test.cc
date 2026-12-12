@@ -23,13 +23,13 @@
 #include "absl/time/time.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/proto_matchers.h"
-#include "gutil/gutil/status_matchers.h"
+#include "gutil/proto.h"
+#include "gutil/proto_matchers.h"
+#include "gutil/status_matchers.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
 #include "p4rt_app/p4runtime/p4runtime_impl.h"
 #include "p4rt_app/sonic/adapters/fake_sonic_db_table.h"
 #include "p4rt_app/tests/lib/app_db_entry_builder.h"
@@ -104,8 +104,8 @@ TEST_F(ResponsePathTest, TableEntryInsertReadAndRemove) {
 
   // The insert write request should not fail, and once complete the entry
   // should exist in the P4RT AppDb table.
-  ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
   EXPECT_THAT(
       p4rt_service_.GetP4rtAppDbTable().ReadTableEntry(expected_entry.GetKey()),
       IsOkAndHolds(UnorderedElementsAreArray(expected_entry.GetValueMap())));
@@ -113,9 +113,9 @@ TEST_F(ResponsePathTest, TableEntryInsertReadAndRemove) {
   // Reading back the entry should result in the same table_entry.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 1);  // Only one write.
   EXPECT_THAT(read_response.entities(0),
               EqualsProto(write_request.updates(0).entity()));
@@ -131,15 +131,16 @@ TEST_F(ResponsePathTest, TableEntryInsertReadAndRemove) {
 
   // The delete write request should not fail, and once complete the entry
   // should no longer exist in the P4RT AppDb table.
-  ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
   EXPECT_THAT(
       p4rt_service_.GetP4rtAppDbTable().ReadTableEntry(expected_entry.GetKey()),
       StatusIs(absl::StatusCode::kNotFound));
 
   // Reading back the entry should result in nothing being returned.
-  ASSERT_OK_AND_ASSIGN(read_response, pdpi::SetMetadataAndSendPiReadRequest(
-                                          p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   EXPECT_EQ(read_response.entities_size(), 0);
 }
 
@@ -172,8 +173,8 @@ TEST_F(ResponsePathTest, TableEntryModify) {
 
   // The insert write request should not fail, and once complete the entry
   // should exist in the P4RT AppDb table.
-  ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
   ASSERT_THAT(
       p4rt_service_.GetP4rtAppDbTable().ReadTableEntry(expected_entry.GetKey()),
       IsOkAndHolds(
@@ -191,8 +192,8 @@ TEST_F(ResponsePathTest, TableEntryModify) {
           ->mutable_entity()
           ->mutable_table_entry()
           ->mutable_action()));
-  ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
   EXPECT_THAT(
       p4rt_service_.GetP4rtAppDbTable().ReadTableEntry(expected_entry.GetKey()),
       IsOkAndHolds(
@@ -222,21 +223,21 @@ TEST_F(ResponsePathTest, DuplicateTableEntryInsertFails) {
           ir_p4_info_));
 
   // The first insert is expected to pass since the entry does not exist.
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
 
   // The second insert is expected to fail since the entry already exists.
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(absl::StatusCode::kUnknown, HasSubstr("ALREADY_EXISTS")));
 
   // Reading back we should only see one result.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 1);
   EXPECT_THAT(read_response.entities(0),
               EqualsProto(write_request.updates(0).entity()));
@@ -261,13 +262,13 @@ TEST_F(ResponsePathTest, DuplicatePacketReplicationEngineEntryInsertFails) {
       &write_request));
 
   // The first insert is expected to pass since the entry does not exist.
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
 
   // The second insert is expected to fail since the entry already exists.
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(absl::StatusCode::kUnknown, HasSubstr("ALREADY_EXISTS")));
 
   // Reading back we should only see one result.
@@ -275,9 +276,9 @@ TEST_F(ResponsePathTest, DuplicatePacketReplicationEngineEntryInsertFails) {
   read_request.add_entities()
       ->mutable_packet_replication_engine_entry()
       ->mutable_multicast_group_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 1);
   EXPECT_THAT(read_response.entities(0),
               EqualsProto(write_request.updates(0).entity()));
@@ -303,8 +304,8 @@ TEST_F(ResponsePathTest, TableEntryModifyFailsIfEntryDoesNotExist) {
             }
           )pb",
           ir_p4_info_));
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     write_request),
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           write_request),
               StatusIs(absl::StatusCode::kUnknown, HasSubstr("NOT_FOUND")));
 }
 
@@ -328,8 +329,8 @@ TEST_F(ResponsePathTest, TableEntryDeleteFailsIfEntryDoesNotExist) {
             }
           )pb",
           ir_p4_info_));
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     write_request),
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           write_request),
               StatusIs(absl::StatusCode::kUnknown, HasSubstr("NOT_FOUND")));
 }
 
@@ -374,17 +375,17 @@ TEST_F(ResponsePathTest, InsertRequestFails) {
 
   // We expect the invalid argument error to be propagated all the way back to
   // the gRPC response.
-  EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request),
-      StatusIs(absl::StatusCode::kUnknown,
-               HasSubstr("#1: INVALID_ARGUMENT: my error message")));
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           request),
+              StatusIs(absl::StatusCode::kUnknown,
+                       HasSubstr("#1: INVALID_ARGUMENT: my error message")));
 
   // We expect to read back no entries because the request failed.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 0);
 }
 
@@ -441,7 +442,8 @@ TEST_F(ResponsePathTest, ErrorResponseHandlesNonPrintableCharacters) {
   // it's done with absl::CHexEscape so we verify some of those characters exist
   // in the response.
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   request),
       StatusIs(absl::StatusCode::kUnknown, HasSubstr("\0x80\0x81\0x82")));
 }
 
@@ -462,8 +464,8 @@ TEST_F(ResponsePathTest, ModifyRequestFails) {
                              }
                            )pb",
                            ir_p4_info_));
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   insert_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         insert_request));
 
   // Verify that the expected entry exists.
   auto expected_entry = test_lib::AppDbEntryBuilder{}
@@ -495,8 +497,8 @@ TEST_F(ResponsePathTest, ModifyRequestFails) {
                            )pb",
                            ir_p4_info_));
 
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     modify_request),
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           modify_request),
               StatusIs(absl::StatusCode::kUnknown));
 
   // Verify that the original entry was not modified.
@@ -507,9 +509,9 @@ TEST_F(ResponsePathTest, ModifyRequestFails) {
   // Verify that we can still read back the original insert.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 1);
   EXPECT_THAT(read_response.entities(0),
               EqualsProto(insert_request.updates(0).entity()));
@@ -532,8 +534,8 @@ TEST_F(ResponsePathTest, DeleteRequestFails) {
                              }
                            )pb",
                            ir_p4_info_));
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   insert_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         insert_request));
 
   // Verify that the expected entry exists.
   auto expected_entry = test_lib::AppDbEntryBuilder{}
@@ -566,8 +568,8 @@ TEST_F(ResponsePathTest, DeleteRequestFails) {
                            )pb",
                            ir_p4_info_));
 
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     delete_request),
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           delete_request),
               StatusIs(absl::StatusCode::kUnknown));
 
   // Verify that the original entry was not modified.
@@ -578,9 +580,9 @@ TEST_F(ResponsePathTest, DeleteRequestFails) {
   // Verify that we can still read back the original insert.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   ASSERT_EQ(read_response.entities_size(), 1);
   EXPECT_THAT(read_response.entities(0),
               EqualsProto(insert_request.updates(0).entity()));
@@ -643,7 +645,8 @@ TEST_F(ResponsePathTest, OneOfManyInsertRequestFails) {
   // When one of the requests fails, but the other succeeds we expect the
   // response to tell us the status both separately.
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   request),
       StatusIs(absl::StatusCode::kUnknown,
                AllOf(HasSubstr("#1: OK"),
                      HasSubstr("#2: INVALID_ARGUMENT: my error message"))));
@@ -703,18 +706,16 @@ TEST_F(ResponsePathTest, RequestWithDuplicateKeysFails) {
   // With the fail on first error behavior, P4RT App will detect the duplicate
   // in the first entry and mark that as the INVALID_ARGUMENT error but the
   // subsequent one is marked as ABORTED (not attempted).
-  EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(), request),
-      StatusIs(absl::StatusCode::kUnknown,
-               AllOf(HasSubstr("#1: INVALID_ARGUMENT:"),
-                     HasSubstr("#2: ABORTED:"))));
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           request),
+              StatusIs(absl::StatusCode::kUnknown,
+                       AllOf(HasSubstr("#1: INVALID_ARGUMENT:"),
+                             HasSubstr("#2: ABORTED:"))));
 }
 
-TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorDoesNotAffectVrfTable) {
-  // VRF table entries are written into the VRF_TABLE, while IPv6 table entries
-  // are written into the P4RT table. P4RT App will process all entries for each
-  // table together (i.e. entry 1 & 3 will go to the OrchAgent one after the
-  // other without entry 2 inbetween).
+TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorAffectsVrfTable) {
+  // Although VRF table entries are written into VRF_TABLE and other P4 table
+  // entries are written into the P4RT table, fail-on-first should still apply.
   ASSERT_OK_AND_ASSIGN(
       p4::v1::WriteRequest write_request,
       test_lib::PdWriteRequestToPi(
@@ -749,6 +750,15 @@ TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorDoesNotAffectVrfTable) {
                 }
               }
             }
+            updates {
+              type: INSERT
+              table_entry {
+                vrf_table_entry {
+                  match { vrf_id: "vrf-4" }
+                  action { no_action {} }
+                }
+              }
+            }
           )pb",
           ir_p4_info_));
 
@@ -762,12 +772,13 @@ TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorDoesNotAffectVrfTable) {
       failed_ipv6_entry.GetKey(), "SWSS_RC_INVALID_PARAM", "error with vrf-2");
 
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(absl::StatusCode::kUnknown,
                AllOf(HasSubstr("#1: OK"),
                      HasSubstr("#2: INVALID_ARGUMENT: error with vrf-2"),
-                     HasSubstr("#3: OK"))));
+                     HasSubstr("#3: ABORTED: Not attempted"),
+                     HasSubstr("#4: ABORTED: Not attempted"))));
 }
 
 TEST_F(ResponsePathTest, FailOnFirstErrorInVrfTable) {
@@ -819,12 +830,257 @@ TEST_F(ResponsePathTest, FailOnFirstErrorInVrfTable) {
       "vrf-1", "SWSS_RC_INVALID_PARAM", "error with vrf-1");
 
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(absl::StatusCode::kUnknown,
                AllOf(HasSubstr("#1: INVALID_ARGUMENT: error with vrf-1"),
                      HasSubstr("#2: ABORTED: Not attempted"),
                      HasSubstr("#3: ABORTED: Not attempted"))));
+}
+
+TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorAffectsVlanTable) {
+  // Although VLAN table entries are written into VLAN_TABLE and other P4 table
+  // entries are written into the P4RT table, fail-on-first should still apply.
+  ASSERT_OK_AND_ASSIGN(
+      p4::v1::WriteRequest write_request,
+      test_lib::PdWriteRequestToPi(
+          R"pb(
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_table_entry {
+                  match { vlan_id: "0x002" }
+                  action { no_action {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                ipv6_table_entry {
+                  match {
+                    vrf_id: "vrf-2"
+                    ipv6_dst { value: "2002:a17:506:c114::" prefix_length: 64 }
+                  }
+                  action { set_nexthop_id { nexthop_id: "20" } }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_table_entry {
+                  match { vlan_id: "0x003" }
+                  action { no_action {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_table_entry {
+                  match { vlan_id: "0x004" }
+                  action { no_action {} }
+                }
+              }
+            }
+          )pb",
+          ir_p4_info_));
+
+  // Fake valid error (INVALID_ARG) for the middle entry.
+  auto failed_ipv6_entry =
+      test_lib::AppDbEntryBuilder{}
+          .SetTableName("FIXED_IPV6_TABLE")
+          .AddMatchField("ipv6_dst", "2002:a17:506:c114::/64")
+          .AddMatchField("vrf_id", "vrf-2");
+  p4rt_service_.GetP4rtAppDbTable().SetResponseForKey(
+      failed_ipv6_entry.GetKey(), "SWSS_RC_INVALID_PARAM", "error with vrf-2");
+
+  EXPECT_THAT(
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                             write_request),
+      StatusIs(absl::StatusCode::kUnknown,
+               AllOf(HasSubstr("#1: OK"),
+                     HasSubstr("#2: INVALID_ARGUMENT: error with vrf-2"),
+                     HasSubstr("#3: ABORTED: Not attempted"),
+                     HasSubstr("#4: ABORTED: Not attempted"))));
+}
+
+TEST_F(ResponsePathTest, P4rtTableFailOnFirstErrorAffectsVlanMemberTable) {
+  ASSERT_OK(p4rt_service_.GetP4rtServer().AddPortTranslation("Ethernet0", "1"));
+  // Although VLAN member table entries are written into VLAN_MEMBER_TABLE and
+  // other P4 table entries are written into the P4RT table, fail-on-first
+  // should still apply.
+  ASSERT_OK_AND_ASSIGN(
+      p4::v1::WriteRequest write_request,
+      test_lib::PdWriteRequestToPi(
+          R"pb(
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_membership_table_entry {
+                  match { vlan_id: "0x002" port: "1" }
+                  action { make_untagged_member {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                ipv6_table_entry {
+                  match {
+                    vrf_id: "vrf-2"
+                    ipv6_dst { value: "2002:a17:506:c114::" prefix_length: 64 }
+                  }
+                  action { set_nexthop_id { nexthop_id: "20" } }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_membership_table_entry {
+                  match { vlan_id: "0x003" port: "1" }
+                  action { make_untagged_member {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_membership_table_entry {
+                  match { vlan_id: "0x004" port: "1" }
+                  action { make_tagged_member {} }
+                }
+              }
+            }
+          )pb",
+          ir_p4_info_));
+
+  // Fake valid error (INVALID_ARG) for the middle entry.
+  auto failed_ipv6_entry =
+      test_lib::AppDbEntryBuilder{}
+          .SetTableName("FIXED_IPV6_TABLE")
+          .AddMatchField("ipv6_dst", "2002:a17:506:c114::/64")
+          .AddMatchField("vrf_id", "vrf-2");
+  p4rt_service_.GetP4rtAppDbTable().SetResponseForKey(
+      failed_ipv6_entry.GetKey(), "SWSS_RC_INVALID_PARAM", "error with vrf-2");
+
+  EXPECT_THAT(
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                             write_request),
+      StatusIs(absl::StatusCode::kUnknown,
+               AllOf(HasSubstr("#1: OK"),
+                     HasSubstr("#2: INVALID_ARGUMENT: error with vrf-2"),
+                     HasSubstr("#3: ABORTED: Not attempted"),
+                     HasSubstr("#4: ABORTED: Not attempted"))));
+}
+
+TEST_F(ResponsePathTest, FailOnFirstErrorInVlanTable) {
+  // VLAN entry failure will cause the subsequent entries not to be updated
+  // to App Db and hence the status returned as ABORTED for those entries.
+  ASSERT_OK_AND_ASSIGN(
+      p4::v1::WriteRequest write_request,
+      test_lib::PdWriteRequestToPi(
+          R"pb(
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_table_entry {
+                  match { vlan_id: "0x002" }
+                  action { no_action {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                ipv6_table_entry {
+                  match {
+                    vrf_id: "vrf-2"
+                    ipv6_dst { value: "2002:a17:506:c114::" prefix_length: 64 }
+                  }
+                  action { set_nexthop_id { nexthop_id: "20" } }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_table_entry {
+                  match { vlan_id: "0x003" }
+                  action { no_action {} }
+                }
+              }
+            }
+          )pb",
+          ir_p4_info_));
+
+  p4rt_service_.GetVlanAppDbTable().SetResponseForKey(
+      "Vlan2", "SWSS_RC_INVALID_PARAM", "error with Vlan2");
+
+  EXPECT_THAT(
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                             write_request),
+      StatusIs(absl::StatusCode::kUnknown,
+               AllOf(HasSubstr("#1: INVALID_ARGUMENT: error with Vlan2"),
+                     HasSubstr("#2: ABORTED: Not attempted"),
+                     HasSubstr("#3: ABORTED: Not attempted"))));
+}
+
+TEST_F(ResponsePathTest, FailOnFirstErrorInVlanMemberTable) {
+  ASSERT_OK(p4rt_service_.GetP4rtServer().AddPortTranslation("Ethernet0", "1"));
+  // VLAN member entry failure will cause the subsequent entries not to be
+  // updated to App Db and hence the status returned as ABORTED for those
+  // entries.
+  ASSERT_OK_AND_ASSIGN(
+      p4::v1::WriteRequest write_request,
+      test_lib::PdWriteRequestToPi(
+          R"pb(
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_membership_table_entry {
+                  match { vlan_id: "0x002" port: "1" }
+                  action { make_tagged_member {} }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                ipv6_table_entry {
+                  match {
+                    vrf_id: "vrf-2"
+                    ipv6_dst { value: "2002:a17:506:c114::" prefix_length: 64 }
+                  }
+                  action { set_nexthop_id { nexthop_id: "20" } }
+                }
+              }
+            }
+            updates {
+              type: INSERT
+              table_entry {
+                vlan_membership_table_entry {
+                  match { vlan_id: "0x003" port: "1" }
+                  action { make_untagged_member {} }
+                }
+              }
+            }
+          )pb",
+          ir_p4_info_));
+
+  p4rt_service_.GetVlanMemberAppDbTable().SetResponseForKey(
+      "Vlan2:Ethernet0", "SWSS_RC_INVALID_PARAM", "error with Vlan2:Ethernet0");
+
+  EXPECT_THAT(
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                             write_request),
+      StatusIs(
+          absl::StatusCode::kUnknown,
+          AllOf(HasSubstr("#1: INVALID_ARGUMENT: error with Vlan2:Ethernet0"),
+                HasSubstr("#2: ABORTED: Not attempted"),
+                HasSubstr("#3: ABORTED: Not attempted"))));
 }
 
 TEST_F(ResponsePathTest, FailsOnFirstErrorInP4rtTable) {
@@ -876,8 +1132,8 @@ TEST_F(ResponsePathTest, FailsOnFirstErrorInP4rtTable) {
           ir_p4_info_));
 
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(
           absl::StatusCode::kUnknown,
           AllOf(HasSubstr("#1: OK"),
@@ -951,8 +1207,8 @@ TEST_F(ResponsePathTest, FailOnFirstErrorFromAppdbResponses) {
       "SWSS_RC_NOT_EXECUTED");
 
   EXPECT_THAT(
-      pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                             write_request),
+      p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                   write_request),
       StatusIs(absl::StatusCode::kUnknown,
                AllOf(HasSubstr("#1: OK"),
                      HasSubstr("#2: INVALID_ARGUMENT: error with vrf-2"),
@@ -968,9 +1224,9 @@ TEST_F(ResponsePathTest, ReadingIgnoresRedisDbValues) {
   // read path.
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
   EXPECT_EQ(read_response.entities_size(), 0);
 }
 
@@ -997,19 +1253,19 @@ TEST_F(ResponsePathTest, WriteRequestsUpdateStatistics) {
 
   // Statistics should monitor INSERT, MODIFY, and DELETE requests. It should
   // not include the requests count that did not make it to APP_DB layer.
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     write_request),
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           write_request),
               Not(IsOk()));
 
   write_request.mutable_updates(0)->set_type(p4::v1::Update::MODIFY);
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
 
   write_request.mutable_updates(0)->set_type(p4::v1::Update::DELETE);
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
 
   // Runtime can be unpredictible so we simply verify that it is no longer 0s
   // for writes.
@@ -1034,10 +1290,10 @@ TEST_F(ResponsePathTest, WriteRequestsUpdateStatistics) {
 TEST_F(ResponsePathTest, ReadRequestsUpdateStatistics) {
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
-  EXPECT_OK(
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
-  EXPECT_OK(
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiReadRequest(p4rt_session_.get(),
+                                                        read_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiReadRequest(p4rt_session_.get(),
+                                                        read_request));
 
   // Runtime can be unpredictible so we simply verify that it is no longer 0s
   // for reads.
@@ -1093,8 +1349,8 @@ TEST_F(ResponsePathTest, WriteRequestsStatisticsHandleBatchRequests) {
 
   // Statistics should monitor INSERT, MODIFY, and DELETE requests. It should
   // also include time for requests that fail.
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   write_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         write_request));
 
   ASSERT_OK_AND_ASSIGN(
       FlowProgrammingStatistics flow_stats,
@@ -1163,8 +1419,8 @@ TEST_F(ResponsePathTest, WriteRequestsStatisticsDoNotIncludeInvalidPiEntries) {
 
   // Because of the invalid input we expect the 2nd request to be invalid and
   // the 3rd request to get aborted.
-  ASSERT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     write_request),
+  ASSERT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           write_request),
               StatusIs(absl::StatusCode::kUnknown));
 
   // Only the 1st request makes it through the translation step so we should
@@ -1243,13 +1499,13 @@ TEST_F(ResponsePathTest, ReadCacheUsesCanonicalFormToStoreTableEntries) {
   p4::v1::ReadRequest read_request;
   read_request.add_entities()->mutable_table_entry();
 
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   insert_request));
-  EXPECT_OK(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                   modify_request));
-  ASSERT_OK_AND_ASSIGN(
-      p4::v1::ReadResponse read_response,
-      pdpi::SetMetadataAndSendPiReadRequest(p4rt_session_.get(), read_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         insert_request));
+  EXPECT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                         modify_request));
+  ASSERT_OK_AND_ASSIGN(p4::v1::ReadResponse read_response,
+                       p4_runtime::SetMetadataAndSendPiReadRequest(
+                           p4rt_session_.get(), read_request));
 
   // Because we only inserted and modified one entry we should only read back
   // that entry.
@@ -1309,8 +1565,8 @@ TEST_F(ResponsePathTest, OnlyTheFirstErrorShouldNotBeMarkedAborted) {
   p4rt_service_.GetP4rtAppDbTable().SetResponseForKey(
       table_entry2.GetKey(), "SWSS_RC_INVALID_PARAM", "my error message");
 
-  EXPECT_THAT(pdpi::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
-                                                     write_request),
+  EXPECT_THAT(p4_runtime::SetMetadataAndSendPiWriteRequest(p4rt_session_.get(),
+                                                           write_request),
               StatusIs(absl::StatusCode::kUnknown,
                        AllOf(HasSubstr("#1: INVALID_ARGUMENT"),
                              HasSubstr("#2: ABORTED"))));

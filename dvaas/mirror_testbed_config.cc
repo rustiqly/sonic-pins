@@ -33,19 +33,20 @@
 #include "absl/strings/substitute.h"
 #include "dvaas/port_id_map.h"
 #include "dvaas/switch_api.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/test_artifact_writer.h"
+#include "gutil/proto.h"
+#include "gutil/status.h"
+#include "gutil/test_artifact_writer.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/p4rt/p4rt_port.h"
 #include "p4/config/v1/p4info.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/p4_runtime_session_extras.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/p4_runtime/p4_runtime_session_extras.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
 #include "tests/lib/switch_test_setup_helpers.h"
 #include "thinkit/mirror_testbed.h"
+#include "lib/gnmi/gnmi_helper.h"
 
 namespace dvaas {
 namespace {
@@ -63,7 +64,7 @@ absl::Status StoreSwitchStateAsArtifacts(
     const StoreSwitchStateParams& params = {}) {
   gutil::BazelTestArtifactWriter writer;
   ASSIGN_OR_RETURN(const p4::config::v1::P4Info p4info,
-                   pdpi::GetP4Info(*switch_api.p4rt));
+                   p4_runtime::GetP4Info(*switch_api.p4rt));
   if (params.store_p4info) {
     // Store P4Info.
     RETURN_IF_ERROR(writer.AppendToTestArtifact(
@@ -87,7 +88,7 @@ absl::Status StoreSwitchStateAsArtifacts(
   // Store IR entities.
   if (params.store_ir_entities) {
     ASSIGN_OR_RETURN(const pdpi::IrEntities ir_entities,
-                     pdpi::ReadIrEntities(*switch_api.p4rt));
+                     p4_runtime::ReadIrEntities(*switch_api.p4rt));
     RETURN_IF_ERROR(
         writer.AppendToTestArtifact(absl::StrCat(prefix, "ir_entities.txtpb"),
                                     gutil::PrintTextProto(ir_entities)));
@@ -302,11 +303,12 @@ absl::StatusOr<MirrorTestbedConfigurator> MirrorTestbedConfigurator::Create(
   MirrorTestbedConfigurator configured_testbed(testbed);
 
   ASSIGN_OR_RETURN(configured_testbed.sut_api_.p4rt,
-                   pdpi::P4RuntimeSession::Create(testbed->Sut()));
+                   p4_runtime::P4RuntimeSession::Create(testbed->Sut()));
   ASSIGN_OR_RETURN(configured_testbed.sut_api_.gnmi,
                    testbed->Sut().CreateGnmiStub());
-  ASSIGN_OR_RETURN(configured_testbed.control_switch_api_.p4rt,
-                   pdpi::P4RuntimeSession::Create(testbed->ControlSwitch()));
+  ASSIGN_OR_RETURN(
+      configured_testbed.control_switch_api_.p4rt,
+      p4_runtime::P4RuntimeSession::Create(testbed->ControlSwitch()));
   ASSIGN_OR_RETURN(configured_testbed.control_switch_api_.gnmi,
                    testbed->ControlSwitch().CreateGnmiStub());
 
@@ -380,7 +382,7 @@ absl::Status MirrorTestbedConfigurator::ConfigureForForwardingTest(
   if (params.p4rt_port_ids_to_configure.has_value()) {
     // Clear entities on SUT. This is needed to ensure we can modify the
     // interface configurations.
-    RETURN_IF_ERROR(pdpi::ClearEntities(*sut_api_.p4rt));
+    RETURN_IF_ERROR(p4_runtime::ClearEntities(*sut_api_.p4rt));
 
     // Change interface configurations on SUT to match `used_p4rt_port_ids`.
     RETURN_IF_ERROR(ConfigureSutInterfacesWithGivenP4rtPortIds(
@@ -391,7 +393,7 @@ absl::Status MirrorTestbedConfigurator::ConfigureForForwardingTest(
   if (params.mirror_sut_ports_ids_to_control_switch) {
     // Clear entities on control switch. This is needed to ensure we can
     // modify the interface configurations.
-    RETURN_IF_ERROR(pdpi::ClearEntities(*control_switch_api_.p4rt));
+    RETURN_IF_ERROR(p4_runtime::ClearEntities(*control_switch_api_.p4rt));
 
     // Mirror the SUTs OpenConfig interface <-> P4RT port ID mappings to the
     // control switch.
@@ -448,6 +450,7 @@ absl::Status MirrorTestbedConfigurator::ConfigureForForwardingTest(
   RETURN_IF_ERROR(StoreSwitchStateAsArtifacts(
       control_switch_api_, absl::StrCat(kArtifactPrefix, "configured.cs."),
       kStoreConfiguredSwitchStateParams));
+  return absl::OkStatus();
 }
 
 absl::Status MirrorTestbedConfigurator::RestoreToOriginalConfiguration() {
@@ -459,15 +462,18 @@ absl::Status MirrorTestbedConfigurator::RestoreToOriginalConfiguration() {
 
   // Clear table entries on both SUT and control switch. This is needed to
   // ensure we can modify their interface configurations.
-  RETURN_IF_ERROR(pdpi::ClearEntities(*control_switch_api_.p4rt));
-  RETURN_IF_ERROR(pdpi::ClearEntities(*sut_api_.p4rt));
+  RETURN_IF_ERROR(p4_runtime::ClearEntities(*control_switch_api_.p4rt));
+  RETURN_IF_ERROR(p4_runtime::ClearEntities(*sut_api_.p4rt));
 
   // Restore the original interface P4RT port id configurations of SUT and
   // control switch.
-  RETURN_IF_ERROR(pins_test::SetInterfaceP4rtIds(*sut_api_.gnmi,
+  // TODO(PINS): Skip if p4rt is not supported in gNMI
+  if (absl::GetFlag(FLAGS_gnmi_p4rtid_support)) {
+    RETURN_IF_ERROR(pins_test::SetInterfaceP4rtIds(*sut_api_.gnmi,
                                                  *original_sut_interfaces_));
-  RETURN_IF_ERROR(pins_test::SetInterfaceP4rtIds(
-      *control_switch_api_.gnmi, *original_control_interfaces_));
+    RETURN_IF_ERROR(pins_test::SetInterfaceP4rtIds(
+        *control_switch_api_.gnmi, *original_control_interfaces_));
+  }
 
   // Remove the kept interfaces.
   original_control_interfaces_.reset();

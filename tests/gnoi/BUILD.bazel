@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
@@ -26,10 +28,8 @@ cc_library(
     hdrs = [
         "bert_tests.h",
     ],
+    copts = ["-std=c++20"],
     deps = [
-        "//gutil/gutil:status",
-        "//gutil/gutil:status_matchers",
-        "//gutil/gutil:testing",
         "//lib/gnmi:gnmi_helper",
         "//lib/validator:validator_lib",
         "//tests:thinkit_gnmi_interface_util",
@@ -57,6 +57,9 @@ cc_library(
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest",
+        "@com_google_gutil//gutil:status",
+        "@com_google_gutil//gutil:status_matchers",
+        "@com_google_gutil//gutil:testing",
         "@com_google_protobuf//:protobuf",
     ],
     alwayslink = True,
@@ -71,8 +74,8 @@ cc_library(
     hdrs = [
         "factory_reset_test.h",
     ],
+    copts = ["-std=c++20"],
     deps = [
-        "//gutil/gutil:status_matchers",
         "//lib/validator:validator_lib",
         "//thinkit:ssh_client",
         "//thinkit:switch",
@@ -85,6 +88,7 @@ cc_library(
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest",
+        "@com_google_gutil//gutil:status_matchers",
     ],
     alwayslink = True,
 )

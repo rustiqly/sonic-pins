@@ -11,16 +11,16 @@
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "google/protobuf/util/message_differencer.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/proto.h"
+#include "gutil/status.h"
+#include "gutil/testing.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
 #include "p4_fuzzer/switch_state.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/testing/test_p4info.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/test_p4info.h"
 
 namespace p4_fuzzer {
 namespace {

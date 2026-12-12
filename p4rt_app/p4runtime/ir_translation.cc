@@ -19,15 +19,15 @@
 #include "absl/strings/escaping.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"
 #include "p4/config/v1/p4types.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/netaddr/ipv6_address.h"
-#include "p4_pdpi/translation_options.h"
-#include "p4_pdpi/utils/annotation_parser.h"
+#include "p4_infra/netaddr/ipv6_address.h"
+#include "p4_infra/p4_pdpi/annotation_parser.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/translation_options.h"
 #include "p4rt_app/p4runtime/queue_translator.h"
 #include "utf8_validity.h"
 
@@ -200,6 +200,11 @@ absl::Status TranslatePortInReplica(const TranslateTableEntryOptions& options,
     ASSIGN_OR_RETURN(
         *replica.mutable_port(),
         TranslatePort(options.direction, options.port_map, replica.port()));
+    for (auto& backup : *replica.mutable_backup_replicas()) {
+      ASSIGN_OR_RETURN(
+          *backup.mutable_port(),
+          TranslatePort(options.direction, options.port_map, backup.port()));
+    }
   }
   return absl::OkStatus();
 }
@@ -250,7 +255,7 @@ absl::StatusOr<std::string> TranslatePort(
     case TranslationDirection::kForController: {
       auto value = port_map.left.find(port_key);
       if (value == port_map.left.end()) {
-        return gutil::InvalidArgumentErrorBuilder().LogError()
+        return gutil::FailedPreconditionErrorBuilder().LogError()
                << "[P4RT App] Cannot translate port '"
                << absl::CHexEscape(port_key)
                << "' to P4RT ID. Has the port been configured with an ID?";
@@ -260,7 +265,7 @@ absl::StatusOr<std::string> TranslatePort(
     case TranslationDirection::kForOrchAgent: {
       auto value = port_map.right.find(port_key);
       if (value == port_map.right.end()) {
-        return gutil::InvalidArgumentErrorBuilder().LogError()
+        return gutil::FailedPreconditionErrorBuilder().LogError()
                << "[P4RT App] Cannot translate port '"
                << absl::CHexEscape(port_key)
                << "' to SONiC name. Has the port been configured with an ID?";

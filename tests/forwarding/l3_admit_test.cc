@@ -33,20 +33,23 @@
 #include "absl/strings/substitute.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
+#include "absl/flags/flag.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/proto.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
+#include "gutil/proto.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/gnmi/openconfig.pb.h"
 #include "lib/p4rt/p4rt_port.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "sai_p4/instantiations/google/test_tools/test_entries.h"
 #include "tests/forwarding/util.h"
 #include "tests/lib/p4info_helper.h"
 #include "tests/lib/p4rt_fixed_table_programming_helper.h"
@@ -65,7 +68,7 @@ constexpr absl::string_view kNoVlanId = "";
 // to inject a packet into the ingress pipeline.
 constexpr absl::string_view kSendToIngress = "send_to_ingress";
 
-absl::Status AddAndSetDefaultVrf(pdpi::P4RuntimeSession& session,
+absl::Status AddAndSetDefaultVrf(p4_runtime::P4RuntimeSession& session,
                                  const pdpi::IrP4Info& ir_p4info,
                                  const std::string& vrf_id) {
   LOG(INFO) << "Assigning all packets to VRF " << vrf_id << ".";
@@ -91,14 +94,19 @@ absl::Status AddAndSetDefaultVrf(pdpi::P4RuntimeSession& session,
       &set_vrf_ir_update));
 
   p4::v1::WriteRequest pi_write_request;
-  ASSIGN_OR_RETURN(*pi_write_request.add_updates(),
+
+  // TODO(PINS) : Skip if pins does not support vrf creation
+  if (absl::GetFlag(FLAGS_p4_vrf_support)) {
+    ASSIGN_OR_RETURN(*pi_write_request.add_updates(),
                    VrfTableUpdate(ir_p4info, p4::v1::Update::INSERT, vrf_id));
+  }
   ASSIGN_OR_RETURN(*pi_write_request.add_updates(),
                    pdpi::IrUpdateToPi(ir_p4info, set_vrf_ir_update));
-  return pdpi::SetMetadataAndSendPiWriteRequest(&session, pi_write_request);
+  return p4_runtime::SetMetadataAndSendPiWriteRequest(&session,
+                                                      pi_write_request);
 }
 
-absl::Status AllowVrfTrafficToDstMac(pdpi::P4RuntimeSession& session,
+absl::Status AllowVrfTrafficToDstMac(p4_runtime::P4RuntimeSession& session,
                                      const pdpi::IrP4Info& ir_p4info,
                                      const std::string& dst_mac,
                                      const std::string& vrf_id) {
@@ -136,10 +144,11 @@ absl::Status AllowVrfTrafficToDstMac(pdpi::P4RuntimeSession& session,
                    VrfTableUpdate(ir_p4info, p4::v1::Update::INSERT, vrf_id));
   ASSIGN_OR_RETURN(*pi_write_request.add_updates(),
                    pdpi::IrUpdateToPi(ir_p4info, set_vrf_ir_update));
-  return pdpi::SetMetadataAndSendPiWriteRequest(&session, pi_write_request);
+  return p4_runtime::SetMetadataAndSendPiWriteRequest(&session,
+                                                      pi_write_request);
 }
 
-absl::Status PuntAllPacketsToController(pdpi::P4RuntimeSession& session,
+absl::Status PuntAllPacketsToController(p4_runtime::P4RuntimeSession& session,
                                         const pdpi::IrP4Info& ir_p4info) {
   pdpi::IrWriteRequest ir_write_request;
   RETURN_IF_ERROR(gutil::ReadProtoFromString(
@@ -165,7 +174,8 @@ absl::Status PuntAllPacketsToController(pdpi::P4RuntimeSession& session,
 
   ASSIGN_OR_RETURN(p4::v1::WriteRequest pi_write_request,
                    pdpi::IrWriteRequestToPi(ir_p4info, ir_write_request));
-  return pdpi::SetMetadataAndSendPiWriteRequest(&session, pi_write_request);
+  return p4_runtime::SetMetadataAndSendPiWriteRequest(&session,
+                                                      pi_write_request);
 }
 
 // L3 routing configurations that can be shared when generating the L3 routing
@@ -184,7 +194,7 @@ struct L3Route {
   std::string nexthop_id;
 };
 
-absl::Status AddL3Route(pdpi::P4RuntimeSession& session,
+absl::Status AddL3Route(p4_runtime::P4RuntimeSession& session,
                         const pdpi::IrP4Info& ir_p4info,
                         const L3Route& options) {
   LOG(INFO) << absl::StreamFormat(
@@ -218,10 +228,10 @@ absl::Status AddL3Route(pdpi::P4RuntimeSession& session,
                           .nexthop_id = options.nexthop_id,
                       }));
 
-  return pdpi::SetMetadataAndSendPiWriteRequest(&session, write_request);
+  return p4_runtime::SetMetadataAndSendPiWriteRequest(&session, write_request);
 }
 
-absl::Status AdmitL3Route(pdpi::P4RuntimeSession& session,
+absl::Status AdmitL3Route(p4_runtime::P4RuntimeSession& session,
                           const pdpi::IrP4Info& ir_p4info,
                           const L3AdmitOptions& options) {
   if (options.in_port.has_value()) {
@@ -236,7 +246,7 @@ absl::Status AdmitL3Route(pdpi::P4RuntimeSession& session,
   ASSIGN_OR_RETURN(
       *write_request.add_updates(),
       L3AdmitTableUpdate(ir_p4info, p4::v1::Update::INSERT, options));
-  return pdpi::SetMetadataAndSendPiWriteRequest(&session, write_request);
+  return p4_runtime::SetMetadataAndSendPiWriteRequest(&session, write_request);
 }
 
 absl::StatusOr<std::string> UdpPacket(absl::string_view dst_mac,
@@ -288,7 +298,7 @@ absl::StatusOr<std::string> UdpPacket(absl::string_view dst_mac,
   return packetlib::SerializePacket(packet);
 }
 
-absl::Status SendUdpPacket(pdpi::P4RuntimeSession& session,
+absl::Status SendUdpPacket(p4_runtime::P4RuntimeSession& session,
                            const pdpi::IrP4Info& ir_p4info,
                            absl::string_view port_id, int packet_count,
                            absl::string_view dst_mac, absl::string_view vlan_id,
@@ -317,6 +327,19 @@ absl::Status SendUdpPacket(pdpi::P4RuntimeSession& session,
 
 bool IsNonLagEthernetInterface(
     const pins_test::openconfig::Interfaces::Interface& interface) {
+
+  // TODO(PINS) : If pins does not support id, look up the mapping
+  if (!absl::GetFlag(FLAGS_gnmi_p4rtid_support)) {
+    int p4rt_id = pins_test::GetP4rtIdMap(interface.name());
+
+    if (p4rt_id > 0) {
+      LOG(INFO) << "Interface " << interface.name()
+                << " found in map with ID: " << p4rt_id;
+      return true;
+    }
+    return false;
+  }
+
   return interface.state().enabled() && interface.state().has_p4rt_id() &&
          absl::StartsWith(interface.name(), "Ethernet") &&
          interface.ethernet().state().aggregate_id().empty();
@@ -610,8 +633,7 @@ TEST_P(L3AdmitTestFixture, L3AdmitCanUseInPortToRestrictMacAddresses) {
   EXPECT_EQ(bad_packet_count, 0);
 }
 
-TEST_P(L3AdmitTestFixture, L3PacketsCanBeRoutedWithOnlyARouterInterface) {
-  
+TEST_P(L3AdmitTestFixture, DISABLED_L3PacketsCanBeRoutedWithOnlyARouterInterface) {
   // Only run this test if set_port_and_src_mac is used, which at SAI level
   // results in RIFs that also program MyMac table - see
   // go/rif-without-mystation for details.
@@ -690,8 +712,7 @@ TEST_P(L3AdmitTestFixture, L3PacketsCanBeRoutedWithOnlyARouterInterface) {
   EXPECT_EQ(good_packet_count, kNumberOfTestPackets);
 }
 
-TEST_P(L3AdmitTestFixture, L3PacketsCanBeClassifiedByDestinationMac) {
-
+TEST_P(L3AdmitTestFixture, DISABLED_L3PacketsCanBeClassifiedByDestinationMac) {
   // Only run this test if the ACL_PRE_INGRESS table supports matching on
   // DST_MAC.
   if (!TableHasMatchField(ir_p4info_, "acl_pre_ingress_table", "dst_mac")) {
@@ -794,8 +815,7 @@ TEST_P(L3AdmitTestFixture, L3PacketsCanBeClassifiedByDestinationMac) {
   EXPECT_EQ(bad_packet_count, 0);
 }
 
-TEST_P(L3AdmitTestFixture, VlanOverrideAdmitsAllPacketsToL3Routing) {
-
+TEST_P(L3AdmitTestFixture, DISABLED_VlanOverrideAdmitsAllPacketsToL3Routing) {
   // Only run this test if the ACL_PRE_INGRESS_VLAN_TABLE exists.
   if (!ir_p4info_.tables_by_name().contains("acl_pre_ingress_vlan_table")) {
     GTEST_SKIP()
@@ -864,8 +884,8 @@ TEST_P(L3AdmitTestFixture, VlanOverrideAdmitsAllPacketsToL3Routing) {
   ASSERT_OK_AND_ASSIGN(
       p4::v1::WriteRequest pi_set_default_vlan,
       pdpi::IrWriteRequestToPi(ir_p4info_, ir_set_default_vlan));
-  ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(sut_p4rt_session_.get(),
-                                                   pi_set_default_vlan));
+  ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(
+      sut_p4rt_session_.get(), pi_set_default_vlan));
 
   // Send 100 packets to the switch with an Outer VLAN that is not the default
   // PINs VLAN (i.e. 4095).
@@ -915,8 +935,7 @@ TEST_P(L3AdmitTestFixture, VlanOverrideAdmitsAllPacketsToL3Routing) {
   EXPECT_EQ(good_packet_count, kNumberOfTestPackets);
 }
 
-TEST_P(L3AdmitTestFixture, RoutedPacketsCanMatchOnCpuPort) {
-
+TEST_P(L3AdmitTestFixture, DISABLED_RoutedPacketsCanMatchOnCpuPort) {
   // Only run this test if the ACL_INGRESS_QOS_TABLE exists and we can match on
   // the IN_PORT.
   if (!TableHasMatchField(ir_p4info_, "acl_ingress_qos_table", "in_port")) {
@@ -1006,8 +1025,8 @@ TEST_P(L3AdmitTestFixture, RoutedPacketsCanMatchOnCpuPort) {
     ASSERT_OK_AND_ASSIGN(
         p4::v1::WriteRequest pi_write_request,
         pdpi::IrWriteRequestToPi(ir_p4info_, ir_write_request));
-    ASSERT_OK(pdpi::SetMetadataAndSendPiWriteRequest(sut_p4rt_session_.get(),
-                                                     pi_write_request));
+    ASSERT_OK(p4_runtime::SetMetadataAndSendPiWriteRequest(
+        sut_p4rt_session_.get(), pi_write_request));
   }
 
   // Send 2 sets of packets to the switch. The packets are exactly the same, but

@@ -14,6 +14,9 @@
 #
 # Thinkit is a set of interfaces to enable PINS testing to be infrastructure agnostic.
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
 package(
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
@@ -53,27 +56,28 @@ cc_library(
         "@com_github_gnoi//os:os_cc_grpc_proto",
         "@com_github_gnoi//system:system_cc_grpc_proto",
         "@com_github_grpc_grpc//:grpc++",
-        "@com_github_p4lang_p4runtime//:p4runtime_cc_grpc",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@p4runtime//proto/p4/v1:p4runtime_cc_grpc",
     ],
 )
 
 cc_test(
     name = "switch_test",
     srcs = ["switch_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":switch",
-        "//gutil/gutil:status_matchers",
         "@com_github_gnmi//proto/gnmi:gnmi_cc_grpc_proto",
         "@com_github_gnoi//cert:cert_cc_grpc_proto",
         "@com_github_gnoi//diag:diag_cc_grpc_proto",
         "@com_github_gnoi//factory_reset:factory_reset_cc_grpc_proto",
         "@com_github_gnoi//os:os_cc_grpc_proto",
         "@com_github_gnoi//system:system_cc_grpc_proto",
-        "@com_github_p4lang_p4runtime//:p4runtime_cc_grpc",
         "@com_google_absl//absl/status",
         "@com_google_googletest//:gtest_main",
+        "@com_google_gutil//gutil:status_matchers",
+        "@p4runtime//proto/p4/v1:p4runtime_cc_grpc",
     ],
 )
 
@@ -89,15 +93,16 @@ cc_library(
         "@com_github_gnoi//factory_reset:factory_reset_cc_grpc_proto",
         "@com_github_gnoi//os:os_cc_grpc_proto",
         "@com_github_gnoi//system:system_cc_grpc_proto",
-        "@com_github_p4lang_p4runtime//:p4runtime_cc_grpc",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest",
+        "@p4runtime//proto/p4/v1:p4runtime_cc_grpc",
     ],
 )
 
 cc_test(
     name = "mock_switch_test",
     srcs = ["mock_switch_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_switch",
         "@com_google_googletest//:gtest_main",
@@ -119,11 +124,11 @@ cc_library(
     hdrs = ["mirror_testbed_fixture.h"],
     deps = [
         ":mirror_testbed",
-        "@com_github_p4lang_p4runtime//:p4info_cc_proto",
         "@com_google_absl//absl/memory",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest",
+        "@p4runtime//proto/p4/config/v1:p4info_cc_proto",
     ],
 )
 
@@ -142,6 +147,7 @@ cc_library(
 cc_test(
     name = "mock_mirror_testbed_test",
     srcs = ["mock_mirror_testbed_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_mirror_testbed",
         "@com_google_googletest//:gtest_main",
@@ -175,6 +181,7 @@ cc_library(
 cc_test(
     name = "mock_test_environment_test",
     srcs = ["mock_test_environment_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_test_environment",
         "@com_google_googletest//:gtest_main",
@@ -186,20 +193,22 @@ cc_library(
     testonly = True,
     srcs = ["bazel_test_environment.cc"],
     hdrs = ["bazel_test_environment.h"],
+    copts = ["-std=c++20"],
     deps = [
         ":test_environment",
-        "//gutil/gutil:test_artifact_writer",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",
+        "@com_google_gutil//gutil:test_artifact_writer",
     ],
 )
 
 cc_test(
     name = "bazel_test_environment_test",
     srcs = ["bazel_test_environment_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":bazel_test_environment",
         ":test_environment",
@@ -210,8 +219,8 @@ cc_test(
         # This dependency is not technically needed inside Google3,
         # but is a hack to keep the Copybara rules simple.
         "@com_google_benchmark//:benchmark",
-        "//gutil/gutil:status_matchers",
-        "//gutil/gutil:testing",
+        "@com_google_gutil//gutil:status_matchers",
+        "@com_google_gutil//gutil:testing",
     ],
 )
 
@@ -243,6 +252,7 @@ cc_library(
 cc_test(
     name = "mock_ssh_client_test",
     srcs = ["mock_ssh_client_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_ssh_client",
         "@com_google_googletest//:gtest_main",
@@ -260,6 +270,7 @@ cc_library(
         "@com_github_otg_models//:otg_grpc_proto",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
     ],
@@ -272,10 +283,10 @@ cc_library(
     deps = [
         ":generic_testbed",
         "//thinkit/proto:generic_testbed_cc_proto",
-        "@com_github_p4lang_p4runtime//:p4info_cc_proto",
         "@com_google_absl//absl/memory",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest",
+        "@p4runtime//proto/p4/config/v1:p4info_cc_proto",
     ],
 )
 
@@ -288,6 +299,8 @@ cc_library(
         ":generic_testbed",
         ":switch",
         ":test_environment",
+        "@com_github_otg_models//:otg_grpc_proto",
+        "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_googletest//:gtest",
@@ -297,6 +310,7 @@ cc_library(
 cc_test(
     name = "mock_generic_testbed_test",
     srcs = ["mock_generic_testbed_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_generic_testbed",
         "@com_google_googletest//:gtest_main",
@@ -343,6 +357,7 @@ cc_library(
 cc_test(
     name = "mock_control_device_test",
     srcs = ["mock_control_device_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":mock_control_device",
         "@com_google_googletest//:gtest_main",
@@ -352,6 +367,7 @@ cc_test(
 cc_test(
     name = "generic_testbed_test",
     srcs = ["generic_testbed_test.cc"],
+    copts = ["-std=c++20"],
     deps = [
         ":generic_testbed",
         "@com_google_googletest//:gtest_main",

@@ -37,23 +37,23 @@
 #include "absl/types/optional.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/gnmi/openconfig.pb.h"
 #include "lib/ixia_helper.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/netaddr/ipv4_address.h"
-#include "p4_pdpi/netaddr/mac_address.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
-#include "proto/gnmi/gnmi.pb.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/netaddr/mac_address.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "sai_p4/instantiations/google/test_tools/test_entries.h"
@@ -89,15 +89,15 @@ absl::Status NsfRebootHelper(const Testbed &testbed,
 // Go over the connections and return vector of connections
 // whose links are up.
 absl::StatusOr<std::vector<IxiaLink>> GetReadyIxiaLinks(
-    thinkit::GenericTestbed& generic_testbed,
-    gnmi::gNMI::StubInterface& gnmi_stub) {
+    thinkit::GenericTestbed &generic_testbed,
+    gnmi::gNMI::StubInterface &gnmi_stub) {
   std::vector<IxiaLink> links;
 
   absl::flat_hash_map<std::string, thinkit::InterfaceInfo> interface_info =
       generic_testbed.GetSutInterfaceInfo();
   // Loop through the interface_info looking for Ixia/SUT interface pairs,
   // checking if the link is up.  Add the pair to connections.
-  for (const auto& [interface, info] : interface_info) {
+  for (const auto &[interface, info] : interface_info) {
     bool sut_link_up = false;
     if (info.interface_modes.contains(thinkit::TRAFFIC_GENERATOR)) {
       ASSIGN_OR_RETURN(sut_link_up, CheckLinkUp(interface, gnmi_stub));
@@ -336,7 +336,7 @@ TEST_P(PuntQoSTestWithIxia, SetDscpAndQueuesAndDenyAboveRateLimit) {
       flow_rate_limit_in_bytes_per_second =
           GetParam().control_plane_bandwidth_bytes_per_second / 2;
     }
-    ASSERT_OK(pdpi::ClearEntities(*sut_p4_session_));
+    ASSERT_OK(p4_runtime::ClearEntities(*sut_p4_session_));
     const std::string kDefaultCosQueue = "0x8";
     sai::AclQueueAssignments queue_assignments = {
         .cpu_queue = queue_name,
@@ -382,8 +382,8 @@ TEST_P(PuntQoSTestWithIxia, SetDscpAndQueuesAndDenyAboveRateLimit) {
             .LogPdEntries()
             .GetDedupedPiEntities(ir_p4info));
 
-    ASSERT_OK(
-        pdpi::InstallPiEntities(sut_p4_session_.get(), ir_p4info, entities));
+    ASSERT_OK(p4_runtime::InstallPiEntities(sut_p4_session_.get(), ir_p4info,
+                                            entities));
 
     LOG(INFO) << "\n\n\nTesting Queue : " << queue_info.gnmi_queue_name
               << ", acl_qos_table_action: "
@@ -393,6 +393,7 @@ TEST_P(PuntQoSTestWithIxia, SetDscpAndQueuesAndDenyAboveRateLimit) {
     ASSERT_OK_AND_ASSIGN(
         QueueCounters initial_cpu_queue_counters,
         GetGnmiQueueCounters("CPU", queue_name, *sut_gnmi_stub_));
+
     ASSERT_OK(ixia::SetTrafficParameters(
         ixia_traffic_handle_, traffic_parameters, *generic_testbed_));
 
@@ -400,8 +401,9 @@ TEST_P(PuntQoSTestWithIxia, SetDscpAndQueuesAndDenyAboveRateLimit) {
       ASSERT_OK(NsfRebootHelper(generic_testbed_.get(),
                                 GetParam().ssh_client_for_nsf));
       // Create a new P4rt session after NSF Reboot
-      ASSERT_OK_AND_ASSIGN(sut_p4_session_, pdpi::P4RuntimeSession::Create(
-                                                generic_testbed_->Sut()));
+      ASSERT_OK_AND_ASSIGN(
+          sut_p4_session_,
+          p4_runtime::P4RuntimeSession::Create(generic_testbed_->Sut()));
     } else if (GetParam().nsf_reboot && !GetParam().ssh_client_for_nsf) {
       FAIL() << "ssh_client parameter needed for NSF Reboot is not provided";
     }
@@ -671,7 +673,7 @@ TEST_P(PuntQoSTestWithIxia, MirrorFailover) {
       gutil::FindOrStatus(p4rt_id_by_interface_,
                           ixia_sut_link_.sut_mirror_backup_interface));
 
-  ASSERT_OK(pdpi::ClearEntities(*sut_p4_session_));
+  ASSERT_OK(p4_runtime::ClearEntities(*sut_p4_session_));
   // Add forwarding rule and mirror rule.
   sai::MirrorSessionParams mirror_session_params = {
       .mirror_session_id = "1",
@@ -722,7 +724,7 @@ TEST_P(PuntQoSTestWithIxia, MirrorFailover) {
     return ixia::StartTraffic(ixia_traffic_handle_, ixia_handle_,
                               *generic_testbed_);
   }));
-  
+
   if (GetParam().nsf_reboot && GetParam().ssh_client_for_nsf) {
     ASSERT_OK(
         NsfRebootHelper(generic_testbed_.get(), GetParam().ssh_client_for_nsf));
@@ -801,7 +803,7 @@ TEST_P(PuntQoSTestWithIxia, MulticastReplicationToCpu) {
       gutil::FindOrStatus(p4rt_id_by_interface_,
                           ixia_sut_link_.sut_mirror_interface));
 
-  ASSERT_OK(pdpi::ClearEntities(*sut_p4_session_));
+  ASSERT_OK(p4_runtime::ClearEntities(*sut_p4_session_));
   ASSERT_OK(
       sai::EntryBuilder()
           .AddVrfEntry("kVrf")
@@ -845,7 +847,7 @@ TEST_P(PuntQoSTestWithIxia, MulticastReplicationToCpu) {
 
   ASSERT_OK(ixia::SetTrafficParameters(ixia_traffic_handle_, traffix_parameters,
                                        *generic_testbed_));
-  
+
   if (GetParam().nsf_reboot && GetParam().ssh_client_for_nsf) {
     ASSERT_OK(
         NsfRebootHelper(generic_testbed_.get(), GetParam().ssh_client_for_nsf));

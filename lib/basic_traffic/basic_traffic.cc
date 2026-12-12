@@ -35,17 +35,17 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"
 #include "lib/basic_traffic/basic_p4rt_util.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/p4rt/p4rt_programming_context.h"
 #include "lib/utils/generic_testbed_utils.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
 #include "thinkit/control_device.h"
 #include "thinkit/generic_testbed.h"
 #include "thinkit/switch.h"
@@ -252,7 +252,7 @@ std::vector<InterfacePair> AllToAll(absl::Span<const std::string> interfaces) {
 }
 
 absl::StatusOr<std::vector<TrafficStatistic>> SendTraffic(
-    thinkit::GenericTestbed& testbed, pdpi::P4RuntimeSession* session,
+    thinkit::GenericTestbed& testbed, p4_runtime::P4RuntimeSession* session,
     const pdpi::IrP4Info& ir_p4info, absl::Span<const InterfacePair> pairs,
     absl::Span<const packetlib::Packet> packets, absl::Duration duration,
     SendTrafficOptions options) {
@@ -306,6 +306,11 @@ absl::StatusOr<std::vector<TrafficStatistic>> SendTraffic(
     absl::Time last_sent_time = start_time;
     absl::Duration interpacket_time =
         absl::Seconds(1.0f / options.packets_per_second);
+
+    LOG(INFO) << "Duration : " << duration;
+    LOG(INFO) << absl::StrFormat("Interpacket_time : %.2fs",
+          absl::ToDoubleSeconds(interpacket_time));
+
     while (absl::Now() - start_time < duration) {
       for (const auto& [key, packet] : packets_to_send) {
         RETURN_IF_ERROR(testbed.ControlDevice().SendPacket(

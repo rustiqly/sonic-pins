@@ -39,23 +39,23 @@
 #include "gmock/gmock.h"
 #include "google/protobuf/descriptor.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/gnmi/openconfig.pb.h"
 #include "net/google::protobuf/contrib/fixtures/proto-fixture-repository.h"
 #include "p4/config/v1/p4info.pb.h"
 #include "p4/v1/p4runtime.pb.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/p4_runtime_session_extras.h"
-#include "p4_pdpi/packetlib/packetlib.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "p4_pdpi/string_encodings/decimal_string.h"
-#include "p4_pdpi/string_encodings/hex_string.h"
-#include "p4_pdpi/ternary.h"
-#include "proto/gnmi/gnmi.pb.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_pdpi/ternary.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/p4_runtime/p4_runtime_session_extras.h"
+#include "p4_infra/packetlib/packetlib.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "p4_infra/string_encodings/decimal_string.h"
+#include "p4_infra/string_encodings/hex_string.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_pd.pb.h"
 #include "sai_p4/instantiations/google/test_tools/test_entries.h"
@@ -119,7 +119,7 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
   thinkit::Switch& control_device = Testbed().ControlSwitch();
 
   // Configure mirror testbed.
-  std::unique_ptr<pdpi::P4RuntimeSession> sut_p4rt_session,
+  std::unique_ptr<p4_runtime::P4RuntimeSession> sut_p4rt_session,
       control_p4rt_session;
   ASSERT_OK_AND_ASSIGN(sut_p4rt_session,
                        pins_test::ConfigureSwitchAndReturnP4RuntimeSession(
@@ -130,9 +130,9 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
                            control_device, std::nullopt, std::nullopt));
 
   ASSERT_OK_AND_ASSIGN(const P4Info& p4info,
-                       pdpi::GetP4Info(*sut_p4rt_session));
+                       p4_runtime::GetP4Info(*sut_p4rt_session));
   ASSERT_OK_AND_ASSIGN(const P4Info& control_p4info,
-                       pdpi::GetP4Info(*control_p4rt_session));
+                       p4_runtime::GetP4Info(*control_p4rt_session));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_p4info,
                        pdpi::CreateIrP4Info(p4info));
   ASSERT_OK_AND_ASSIGN(const pdpi::IrP4Info ir_control_p4info,
@@ -147,14 +147,13 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
   EXPECT_OK(Testbed().Environment().StoreTestArtifact("sut_gnmi_config.json",
                                                       sut_gnmi_config));
 
-  const std::string mirror_encap_dst_mac = "00:00:00:44:44:44";
-  ASSERT_OK_AND_ASSIGN(
-      std::vector<p4::v1::Entity> pi_entities,
-      sai::EntryBuilder()
-          .AddEntryPuntingPacketsWithDstMac(mirror_encap_dst_mac)
-          .GetDedupedPiEntities(ir_control_p4info));
-  ASSERT_OK(pdpi::InstallPiEntities(control_p4rt_session.get(),
-                                    ir_control_p4info, pi_entities));
+  ASSERT_OK_AND_ASSIGN(std::vector<p4::v1::Entity> pi_entities,
+                       sai::EntryBuilder()
+                           .AddEntryPuntingAllPackets(sai::PuntAction::kCopy)
+                           .GetDedupedPiEntities(ir_control_p4info));
+
+  ASSERT_OK(p4_runtime::InstallPiEntities(control_p4rt_session.get(),
+                                          ir_control_p4info, pi_entities));
 
   // Pick links to be used for packet injection and mirroring.
   ASSERT_OK_AND_ASSIGN(
@@ -198,15 +197,8 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
   ASSERT_OK_AND_ASSIGN(auto entries, CreateEntriesToMirrorTrafficWithVlanTag(
                                          ir_p4info, kSutIngressPortP4rtId,
                                          mirror_session_params));
-  ASSERT_OK(
-      pdpi::InstallPiEntities(sut_p4rt_session.get(), ir_p4info, entries));
-  
-  if (GetParam().nsf_reboot && GetParam().ssh_client_for_nsf) {
-    ASSERT_OK(NsfRebootHelper(&Testbed(), GetParam().ssh_client_for_nsf,
-                              GetParam().nsf_control_interfaces_to_verify));
-  } else if (GetParam().nsf_reboot && !GetParam().ssh_client_for_nsf) {
-    FAIL() << "ssh_client parameter needed for NSF Reboot is not provided";
-  }
+  ASSERT_OK(p4_runtime::InstallPiEntities(sut_p4rt_session.get(), ir_p4info,
+                                          entries));
 
   LOG(INFO) << "injecting test packet: "
             << GetParam().test_packet.DebugString();
@@ -294,7 +286,7 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
 
     ASSERT_OK_AND_ASSIGN(
         curr_sequence,
-        pdpi::HexStringToInt(
+        string_encodings::HexStringToInt(
             received_packet.headers(4).ipfix_header().sequence_number()));
     if (prev_sequence.has_value()) {
       EXPECT_EQ(curr_sequence, prev_sequence.value() + 1);
@@ -304,7 +296,7 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
     ASSERT_EQ(received_packet.headers(5).has_psamp_header(), true);
     const auto& psamp_header = received_packet.headers(5).psamp_header();
     // Validate observation times increment within expected range.
-    ASSERT_OK_AND_ASSIGN(curr_obs_time, pdpi::HexStringToUint64(
+    ASSERT_OK_AND_ASSIGN(curr_obs_time, string_encodings::HexStringToUint64(
                                             psamp_header.observation_time()));
     if (prev_obs_time.has_value()) {
       constexpr int kObsTimeGapThresholdNs = 2000000;
@@ -324,8 +316,9 @@ TEST_P(PacketCaptureTestWithoutIxia, PsampEncapsulatedMirroringTest) {
             sut_gnmi_stub.get()));
     int gnmi_vendor_port_id = -1;
     ASSERT_TRUE(absl::SimpleAtoi(ingress_vendor_port_id, &gnmi_vendor_port_id));
-    ASSERT_OK_AND_ASSIGN(auto psamp_ingress_port_id,
-                         pdpi::HexStringToInt(psamp_header.ingress_port()));
+    ASSERT_OK_AND_ASSIGN(
+        auto psamp_ingress_port_id,
+        string_encodings::HexStringToInt(psamp_header.ingress_port()));
     EXPECT_EQ(psamp_ingress_port_id, gnmi_vendor_port_id);
 
     LOG(INFO) << absl::StrCat(
@@ -401,7 +394,7 @@ absl::StatusOr<std::vector<p4::v1::Entity>> CreatePreIngressAclEntries(
   sai::EntryBuilder entry_builder;
   for (const int ingress_vlan_id : ingress_vlan_ids) {
     ASSIGN_OR_RETURN(std::bitset<sai::kVlanIdBitwidth> ingress_vlan_id_bitset,
-                     pdpi::HexStringToBitset<sai::kVlanIdBitwidth>(
+                     string_encodings::HexStringToBitset<sai::kVlanIdBitwidth>(
                          GetVlanIdHexStr(ingress_vlan_id)));
     entry_builder.AddPreIngressAclEntrySettingVlanAndAclMetadata(
         GetVlanIdHexStr(forwarded_packet_vlan_id),
@@ -442,9 +435,10 @@ CreateEntriesToMatchOnAclMetadataAndMirrorTrafficAndRedirectToPort(
                      builder_entities.end());
   for (const int ingress_vlan_id : ingress_vlan_ids) {
     /* Set ACL metadata to be the ingress VLAN ID. */
-    ASSIGN_OR_RETURN(std::bitset<sai::kAclMetadataBitwidth> acl_metadata,
-                     pdpi::HexStringToBitset<sai::kAclMetadataBitwidth>(
-                         GetAclMetadataHexStr(ingress_vlan_id)));
+    ASSIGN_OR_RETURN(
+        std::bitset<sai::kAclMetadataBitwidth> acl_metadata,
+        string_encodings::HexStringToBitset<sai::kAclMetadataBitwidth>(
+            GetAclMetadataHexStr(ingress_vlan_id)));
     ASSIGN_OR_RETURN(
         std::vector<p4::v1::Entity> pre_ingress_acl_entries,
         sai::EntryBuilder()
@@ -483,7 +477,7 @@ CreateControllerPacketCaptureTestVectors(
     dvaas::PacketTestVector test_vector;
     ProtoFixtureRepository repo;
 
-    ASSIGN_OR_RETURN(int mirror_port, pdpi::DecimalStringToInt(
+    ASSIGN_OR_RETURN(int mirror_port, string_encodings::DecimalStringToInt(
                                           mirror_session_params.monitor_port));
 
     std::string mirror_port_hex =
@@ -967,8 +961,8 @@ TEST_P(ControllerPacketCaptureTestWithoutIxia,
           /*gnmi_config=*/std::nullopt, GetParam().sut_p4info));
 
   ASSERT_OK_AND_ASSIGN(auto sut_ir_p4info,
-                       pdpi::GetIrP4Info(*sut_p4rt_session));
-  ASSERT_OK(pdpi::ClearEntities(*sut_p4rt_session));
+                       p4_runtime::GetIrP4Info(*sut_p4rt_session));
+  ASSERT_OK(p4_runtime::ClearEntities(*sut_p4rt_session));
 
   // Collect port IDs.
   // Get SUT and control ports to test on.
@@ -991,8 +985,8 @@ TEST_P(ControllerPacketCaptureTestWithoutIxia,
           sut_ir_p4info, controller_packet_capture_params.ingress_port,
           controller_packet_capture_params.ingress_vlan_ids,
           controller_packet_capture_params.forwarded_packet_vlan_id));
-  ASSERT_OK(pdpi::InstallPiEntities(sut_p4rt_session.get(), sut_ir_p4info,
-                                    acl_entities));
+  ASSERT_OK(p4_runtime::InstallPiEntities(sut_p4rt_session.get(), sut_ir_p4info,
+                                          acl_entities));
 
   // Configure mirror session attributes.
   const sai::MirrorSessionParams mirror_session_params =
@@ -1015,8 +1009,8 @@ TEST_P(ControllerPacketCaptureTestWithoutIxia,
           sut_ir_p4info, mirror_session_params,
           controller_packet_capture_params.ingress_vlan_ids,
           controller_packet_capture_params.egress_port, kMirrorSessionId));
-  ASSERT_OK(
-      pdpi::InstallPiEntities(sut_p4rt_session.get(), sut_ir_p4info, entries));
+  ASSERT_OK(p4_runtime::InstallPiEntities(sut_p4rt_session.get(), sut_ir_p4info,
+                                          entries));
   // Build test vectors.
   ASSERT_OK_AND_ASSIGN(
       std::vector<dvaas::PacketTestVector> test_vector,

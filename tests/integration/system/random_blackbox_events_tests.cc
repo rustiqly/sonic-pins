@@ -35,8 +35,8 @@
 #include "grpcpp/impl/call_op_set.h"
 #include "grpcpp/support/sync_stream.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/status_matchers.h"
-#include "gutil/gutil/testing.h"
+#include "gutil/status_matchers.h"
+#include "gutil/testing.h"
 #include "lib/basic_traffic/basic_traffic.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/p4rt/p4rt_port.h"
@@ -49,12 +49,12 @@
 #include "p4_fuzzer/fuzzer.pb.h"
 #include "p4_fuzzer/fuzzer_config.h"
 #include "p4_fuzzer/switch_state.h"
-#include "p4_pdpi/ir.h"
-#include "p4_pdpi/ir.pb.h"
-#include "p4_pdpi/p4_runtime_session.h"
-#include "p4_pdpi/packetlib/packetlib.pb.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
-#include "proto/gnmi/gnmi.pb.h"
+#include "p4_infra/p4_pdpi/ir.h"
+#include "p4_infra/p4_pdpi/ir.pb.h"
+#include "p4_infra/p4_runtime/p4_runtime_session.h"
+#include "p4_infra/packetlib/packetlib.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.pb.h"
 #include "sai_p4/fixed/roles.h"
 #include "sai_p4/instantiations/google/instantiations.h"
 #include "sai_p4/instantiations/google/sai_p4info.h"
@@ -129,9 +129,10 @@ TEST_P(RandomBlackboxEventsTest, ControlPlaneWithTrafficWithoutValidation) {
     p4_info = *std::move(GetParam().p4_info);
   } else {
     ASSERT_OK_AND_ASSIGN(auto p4rt_session,
-                         pdpi::P4RuntimeSession::Create(testbed->Sut()));
-    ASSERT_OK_AND_ASSIGN(p4::v1::GetForwardingPipelineConfigResponse response,
-                         pdpi::GetForwardingPipelineConfig(p4rt_session.get()));
+                         p4_runtime::P4RuntimeSession::Create(testbed->Sut()));
+    ASSERT_OK_AND_ASSIGN(
+        p4::v1::GetForwardingPipelineConfigResponse response,
+        p4_runtime::GetForwardingPipelineConfig(p4rt_session.get()));
     p4_info = std::move(*response.mutable_config()->mutable_p4info());
   }
 
@@ -146,7 +147,7 @@ TEST_P(RandomBlackboxEventsTest, ControlPlaneWithTrafficWithoutValidation) {
       pins_test::ConfigureSwitchAndReturnP4RuntimeSession(
           testbed->Sut(), /*gnmi_config=*/std::nullopt, std::move(p4_info)));
   absl::Cleanup clear_p4rt_entries = [&] {
-    absl::Status status = pdpi::ClearEntities(*p4rt_session);
+    absl::Status status = p4_runtime::ClearEntities(*p4rt_session);
     if (!status.ok()) {
       LOG(ERROR) << "Failed to cleanup table entries: " << status;
     }
@@ -185,7 +186,7 @@ TEST_P(RandomBlackboxEventsTest, ControlPlaneWithTrafficWithoutValidation) {
           }
         }
 
-        EXPECT_OK(pdpi::ReadPiTableEntries(p4rt_session.get()).status());
+        EXPECT_OK(p4_runtime::ReadPiTableEntries(p4rt_session.get()).status());
       }
     });
 

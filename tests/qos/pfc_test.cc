@@ -34,16 +34,16 @@
 #include "absl/time/time.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "gutil/gutil/collections.h"
-#include "gutil/gutil/status.h"  // IWYU pragma: keep to avoid ClangTidy complaining about this.
-#include "gutil/gutil/status.h"
-#include "gutil/gutil/status_matchers.h"  // IWYU pragma: keep to avoid ClangTidy complaining about this.
-#include "gutil/gutil/testing.h"
+#include "gutil/collections.h"
+#include "gutil/status.h"  // IWYU pragma: keep to avoid ClangTidy complaining about this.
+#include "gutil/status.h"
+#include "gutil/status_matchers.h"  // IWYU pragma: keep to avoid ClangTidy complaining about this.
+#include "gutil/testing.h"
 #include "lib/gnmi/gnmi_helper.h"
 #include "lib/ixia_helper.h"
-#include "p4_pdpi/netaddr/ipv4_address.h"
-#include "p4_pdpi/netaddr/mac_address.h"
-#include "proto/gnmi/gnmi.grpc.pb.h"
+#include "p4_infra/netaddr/ipv4_address.h"
+#include "p4_infra/netaddr/mac_address.h"
+#include "github.com/openconfig/gnmi/proto/gnmi/gnmi.grpc.pb.h"
 #include "sai_p4/instantiations/google/test_tools/test_entries.h"
 #include "tests/forwarding/util.h"
 #include "tests/lib/switch_test_setup_helpers.h"

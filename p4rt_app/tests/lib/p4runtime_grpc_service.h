@@ -63,6 +63,7 @@ class P4RuntimeGrpcService {
   sonic::FakeSonicDbTable &GetP4rtStateDbTable();
   sonic::FakeSonicDbTable &GetHostStatsStateDbTable();
   sonic::FakeSonicDbTable& GetSwitchCapabilityStateDbTable();
+  sonic::FakeSonicDbTable& GetP4rtTelemetryStateDbTable();
 
   // Accessor for WarmBootStateAdapter.
   sonic::FakeWarmBootStateAdapter *GetWarmBootStateAdapter();
@@ -82,6 +83,9 @@ class P4RuntimeGrpcService {
   //  Accessors for application state management.
   /*swss::FakeComponentStateHelper& GetComponentStateHelper();
   swss::FakeSystemStateHelper& GetSystemStateHelper();*/
+
+  // Sets switch capabilities table in the DB for the fake server.
+  void SetSwitchCapabilitiesTableInDb(const sonic::SonicDbEntryList& values);
 
   // Accessor for the P4RT server.
   P4RuntimeImpl &GetP4rtServer();
@@ -122,6 +126,7 @@ class P4RuntimeGrpcService {
   // Faked StateDb tables.
   sonic::FakeSonicDbTable fake_host_stats_table_;
   sonic::FakeSonicDbTable fake_switch_capability_table_;
+  sonic::FakeSonicDbTable fake_p4rt_telemetry_table_;
 
   // Fake ConfigDb tables.
   sonic::FakeSonicDbTable fake_config_db_port_table_;
